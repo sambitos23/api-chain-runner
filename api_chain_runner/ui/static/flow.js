@@ -1925,9 +1925,15 @@
 
     // ── Manual step overlay ──────────────────────────────────
     let manualOverlayEl = null;
+    let manualOverlaySeq = null;
 
     function showManualOverlay(runId, data) {
-        if (manualOverlayEl) return; // already showing
+        if (manualOverlayEl) {
+            // Back-to-back manual steps can switch between two polls, so compare the step's sequence number.
+            if (manualOverlaySeq === data.manual_seq) return; // same step, already showing
+            hideManualOverlay();
+        }
+        manualOverlaySeq = data.manual_seq;
 
         manualOverlayEl = document.createElement("div");
         manualOverlayEl.className = "manual-overlay";
@@ -1975,7 +1981,11 @@
             btn.disabled = true;
             btn.textContent = "Continuing...";
             try {
-                await fetch(`/api/run/${runId}/manual-done`, { method: "POST" });
+                await fetch(`/api/run/${runId}/manual-done`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ seq: data.manual_seq }),
+                });
             } catch (e) { /* poll will pick up the state change */ }
         });
         card.appendChild(btn);
@@ -1994,6 +2004,7 @@
             manualOverlayEl.remove();
             manualOverlayEl = null;
         }
+        manualOverlaySeq = null;
     }
 
     function statusClass(code) {
