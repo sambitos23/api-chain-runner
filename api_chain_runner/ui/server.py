@@ -493,6 +493,7 @@ def _run_chain_thread_inner(
                 "manual_instruction": "",
                 "manual_step_name": "",
                 "manual_print_ref": [],
+                "manual_seq": 0,
                 "current_step": 0,
                 "results": [],
                 "error": None,
@@ -599,6 +600,9 @@ def _run_chain_thread_inner(
                         manual_evt.clear()
 
                     with _run_lock:
+                        # A new sequence number per manual step lets the UI tell back-to-back
+                        # manual steps apart even if it never sees the gap between them.
+                        _active_runs[run_id]["manual_seq"] = _active_runs[run_id].get("manual_seq", 0) + 1
                         _active_runs[run_id]["waiting_manual"] = True
                         _active_runs[run_id]["manual_instruction"] = step.instruction or ""
                         _active_runs[run_id]["manual_step_name"] = step.name
@@ -1349,6 +1353,11 @@ def api_run_manual_done(run_id):
         return jsonify({"error": "run not found or already finished"}), 404
     if not run.get("waiting_manual"):
         return jsonify({"error": "not waiting for manual step"}), 400
+    body = request.get_json(silent=True) or {}
+    seq = body.get("seq")
+    if seq is not None and seq != run.get("manual_seq"):
+        # A late click for a manual step that has already finished must not complete the next one.
+        return jsonify({"error": "that manual step is no longer waiting"}), 409
     evt.set()
     return jsonify({"success": True})
 

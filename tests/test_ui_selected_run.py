@@ -277,3 +277,69 @@ def test_multipart_run_requires_header_and_same_origin(file_client, executed):
 def test_popup_file_rows_wiring():
     assert "function fileFields(step)" in FLOW_JS and '["Files", files]' in FLOW_JS
     assert 'fd.append("meta"' in FLOW_JS and "upload: `file_${uploads.length}`" in FLOW_JS
+
+
+# ── Back-to-back manual steps ──────────────────────────────────────────────────
+
+MANUAL_CHAIN = """
+chain:
+  - name: m1
+    manual: true
+    instruction: first
+  - name: m2
+    manual: true
+    instruction: second
+  - name: after
+    url: http://example.test/after
+    method: GET
+"""
+
+
+def _wait_manual(client, run_id, seq, timeout=5):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        data = client.get(f"/api/run/{run_id}").get_json()
+        if data.get("waiting_manual") and data.get("manual_seq") == seq:
+            return data
+        time.sleep(0.01)
+    raise AssertionError(f"never waited on manual step #{seq}: {data}")
+
+
+def test_back_to_back_manual_steps_get_distinct_sequence_numbers(tmp_path, monkeypatch, executed):
+    (tmp_path / "flow.yaml").write_text(MANUAL_CHAIN, encoding="utf-8")
+    monkeypatch.setattr(server, "_flow_dir", str(tmp_path))
+    client = server.app.test_client()
+    run_id = client.post("/api/run", json={"flow_path": "flow.yaml"}).get_json()["run_id"]
+
+    first = _wait_manual(client, run_id, 1)
+    assert first["manual_step_name"] == "m1"
+    assert client.post(f"/api/run/{run_id}/manual-done", json={"seq": 1}).status_code == 200
+
+    second = _wait_manual(client, run_id, 2)  # the UI may never see the gap, so the number must change
+    assert second["manual_step_name"] == "m2" and second["manual_instruction"] == "second"
+
+    # A late click from the first overlay must not complete the second step.
+    stale = client.post(f"/api/run/{run_id}/manual-done", json={"seq": 1})
+    assert stale.status_code == 409
+    assert client.get(f"/api/run/{run_id}").get_json()["waiting_manual"] is True
+
+    assert client.post(f"/api/run/{run_id}/manual-done", json={"seq": 2}).status_code == 200
+    assert _finish(client, run_id)["status"] == "completed"
+    assert [s.name for s in executed] == ["after"]
+
+
+def test_manual_done_without_seq_still_works(tmp_path, monkeypatch, executed):
+    (tmp_path / "flow.yaml").write_text(MANUAL_CHAIN, encoding="utf-8")
+    monkeypatch.setattr(server, "_flow_dir", str(tmp_path))
+    client = server.app.test_client()
+    run_id = client.post("/api/run", json={"flow_path": "flow.yaml"}).get_json()["run_id"]
+    _wait_manual(client, run_id, 1)
+    assert client.post(f"/api/run/{run_id}/manual-done").status_code == 200
+    _wait_manual(client, run_id, 2)
+    assert client.post(f"/api/run/{run_id}/manual-done").status_code == 200
+    assert _finish(client, run_id)["status"] == "completed"
+
+
+def test_overlay_is_rebuilt_when_the_manual_step_changes():
+    assert "manualOverlaySeq === data.manual_seq" in FLOW_JS
+    assert "JSON.stringify({ seq: data.manual_seq })" in FLOW_JS
