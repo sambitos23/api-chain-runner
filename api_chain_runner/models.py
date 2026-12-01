@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 
@@ -14,6 +15,59 @@ VALID_GENERATOR_TYPES = frozenset({"email", "pan", "mobile", "udyam"})
 
 class ConfigurationError(Exception):
     """Raised when chain configuration is invalid."""
+
+
+_INPUT_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def normalize_manual_inputs(raw, step_name: str = "") -> list[dict] | None:
+    """Validate and normalise a manual step's ``inputs`` list.
+
+    Each item is either a key name (``"otp"``) or a mapping with ``key`` and optional
+    ``label``, ``secret`` (mask the value, default false), ``required`` (default true)
+    and ``default``. Returns dicts with every field filled in, or ``None`` for no inputs.
+    Keys cannot contain dots because later steps read them as ``${step.key}``.
+    """
+    if raw is None:
+        return None
+    where = f"Step '{step_name}': " if step_name else ""
+    if not isinstance(raw, list) or not raw:
+        raise ConfigurationError(f"{where}'inputs' must be a non-empty list.")
+    out: list[dict] = []
+    seen: set[str] = set()
+    for item in raw:
+        if isinstance(item, str):
+            spec = {"key": item}
+        elif isinstance(item, dict):
+            spec = dict(item)
+        else:
+            raise ConfigurationError(f"{where}each input must be a name or a mapping with a 'key'.")
+        key = spec.get("key")
+        if not isinstance(key, str) or not _INPUT_KEY_RE.match(key.strip()):
+            raise ConfigurationError(
+                f"{where}input key {key!r} is invalid. Use letters, digits, '_' or '-' (no dots or spaces)."
+            )
+        key = key.strip()
+        if key in seen:
+            raise ConfigurationError(f"{where}input '{key}' is listed more than once.")
+        seen.add(key)
+        label = spec.get("label")
+        default = spec.get("default")
+        for name, value in (("secret", spec.get("secret", False)), ("required", spec.get("required", True))):
+            if not isinstance(value, bool):
+                raise ConfigurationError(f"{where}input '{key}': '{name}' must be true or false.")
+        if label is not None and not isinstance(label, str):
+            raise ConfigurationError(f"{where}input '{key}': 'label' must be text.")
+        if default is not None and not isinstance(default, (str, int, float)):
+            raise ConfigurationError(f"{where}input '{key}': 'default' must be text or a number.")
+        out.append({
+            "key": key,
+            "label": (label or key).strip() or key,
+            "secret": spec.get("secret", False),
+            "required": spec.get("required", True),
+            "default": "" if default is None else str(default),
+        })
+    return out
 
 
 @dataclass
@@ -105,6 +159,7 @@ class StepDefinition:
     eval_condition: str | None = None  # Python expression to evaluate using eval_keys values
     success_message: str | None = None  # message to print on success condition
     failure_message: str | None = None  # message to print on failure condition
+    inputs: list[dict] | None = None  # manual steps only: values to ask for, saved as ${step.key}
     body_type: str | None = None  # runtime only (UI request panel): None/"json" (default), "form" (multipart), "urlencoded"
 
     def validate(self) -> None:
@@ -122,7 +177,10 @@ class StepDefinition:
                 raise ConfigurationError(
                     f"Step '{self.name}': manual steps must have an 'instruction' field."
                 )
+            normalize_manual_inputs(self.inputs, self.name)
             return
+        if self.inputs:
+            raise ConfigurationError(f"Step '{self.name}': 'inputs' is only supported on manual steps.")
 
         if not self.url or not self.url.strip():
             raise ConfigurationError(

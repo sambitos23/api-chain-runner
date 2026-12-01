@@ -367,6 +367,35 @@ Pause the chain for manual actions (e.g. filling a form in a browser):
     - "generate-link.link"
 ```
 
+#### Asking for a value (inputs)
+
+A manual step can ask for values, such as an OTP, and later steps use them like a response field. Add `inputs` to the step:
+
+```yaml
+- name: enter-otp
+  manual: true
+  instruction: "Check the SMS and enter the OTP"
+  inputs:
+    - otp                    # short form: just the key
+    - key: pin
+      label: Account PIN     # shown next to the box (default: the key)
+      secret: true           # hide the value while typing
+      required: false        # default is true
+      default: "0000"        # used when left empty
+
+- name: verify-otp
+  url: "https://api.example.com/verify?otp=${enter-otp.otp}"
+  method: POST
+  payload:
+    otp: "${enter-otp.otp}"
+```
+
+- Values are saved under the step's name, so `${enter-otp.otp}` works in URLs, headers, payloads, conditions and `print_ref`.
+- Keys use letters, digits, `_` or `-` (no dots or spaces). Required inputs must be filled before the step can continue.
+- In the web UI the popup shows one box per input (masked when `secret: true`) and the button changes to **Submit & Continue**. In the terminal you are prompted for each input; secret ones use a hidden prompt.
+- Values are kept in memory for the run. They are not written to the results file, the UI run status or the logs.
+- `inputs` is only valid on manual steps. In the UI, the step drawer has an **Inputs** editor for manual steps (key, label, secret).
+
 ### Pause / Resume
 
 Press `p` to pause between steps, `r` or `Enter` to resume, `Ctrl+C` to abort.
@@ -487,6 +516,7 @@ No extra setup needed — the UI is included in the package.
 | `manual` | No | bool | Manual checkpoint step |
 | `instruction` | No* | string | Instructions for manual steps — *required if `manual: true` |
 | `print_ref` | No | list | References to print from previous steps |
+| `inputs` | No | list | Manual steps only: values to ask for (e.g. an OTP), saved as `${step.key}` |
 | `condition` | No | object/list | Conditional execution (single or multiple) |
 | `continue_on_error` | No | bool | Stop chain on failure if `false` |
 | `retry` | No | object/bool | Retry configuration for transient failures |

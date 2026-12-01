@@ -1044,7 +1044,7 @@
 
     function blankStep(manual, name = "") {
         if (manual) {
-            return { name, method: "", url: "", manual: true, instruction: "", print_ref: [], condition: [], delay: 0, continue_on_error: true, headers: {} };
+            return { name, method: "", url: "", manual: true, instruction: "", inputs: [], print_ref: [], condition: [], delay: 0, continue_on_error: true, headers: {} };
         }
         return {
             name,
@@ -1091,6 +1091,7 @@
             if (!isNew) html += `<div class="detail-row"><div class="detail-label">Type</div><div class="detail-value">Manual Step</div></div>`;
             html += inputRow("name", "Step Name", step.name || "");
             html += editableRow("instruction", "Instruction", step.instruction || "");
+            html += buildInputsEditor(step.inputs);
             html += buildListField("print_ref", "Print References", step.print_ref || [], "e.g. create-lead.leadId");
             html += buildToggleSection("condition", "Conditions", (step.condition || []).length ? step.condition : null, buildConditionFields);
             html += numberRow("delay", "Delay (seconds)", step.delay || 0);
@@ -1137,6 +1138,7 @@
         wireToggleSections();
         wireListFields();
         wireConditionFields();
+        wireInputsEditor();
         wireQueryParams();
         wireMethodSelect();
         if (isNew) {
@@ -1153,6 +1155,48 @@
     }
 
     // ── Field builders ───────────────────────────────────────
+    // Inputs a manual step asks for while it runs (e.g. an OTP). Later steps read them as ${step.key}.
+    function inputRowHtml(item) {
+        const spec = typeof item === "string" ? { key: item } : (item || {});
+        const required = spec.required !== false;
+        const def = spec.default === undefined || spec.default === null ? "" : String(spec.default);
+        // Two lines per input: key / label / remove, then default / flags.
+        return `<div class="inputs-row">
+            <input class="detail-editable-input inputs-key" type="text" placeholder="Key, e.g. otp" value="${esc(spec.key || "")}" spellcheck="false" autocomplete="off" aria-label="Input key">
+            <input class="detail-editable-input inputs-label" type="text" placeholder="Label (optional)" value="${esc(spec.label && spec.label !== spec.key ? spec.label : "")}" autocomplete="off" aria-label="Input label">
+            <button type="button" class="btn-icon-only inputs-del" title="Remove input" aria-label="Remove input">×</button>
+            <input class="detail-editable-input inputs-default" type="text" placeholder="Default (optional)" value="${esc(def)}" autocomplete="off" aria-label="Default value">
+            <div class="inputs-flags">
+                <label class="inputs-flag" title="Must be filled in before the step can continue"><input type="checkbox" class="inputs-required-box"${required ? " checked" : ""}> Required</label>
+                <label class="inputs-flag" title="Hide the value while typing"><input type="checkbox" class="inputs-secret-box"${spec.secret ? " checked" : ""}> Secret</label>
+            </div>
+        </div>`;
+    }
+    function buildInputsEditor(inputs) {
+        const list = Array.isArray(inputs) ? inputs : [];
+        return `<div class="detail-row"><div class="detail-label">Inputs <span class="edit-hint">(asked when this step runs; use as \${step-name.key})</span></div>
+            <div class="toggle-section inputs-section" id="inputs-editor">
+                <div class="polling-empty inputs-empty${list.length ? " hidden" : ""}">Not configured</div>
+                <div class="inputs-list">${list.map(inputRowHtml).join("")}</div>
+                <button type="button" class="btn btn-ghost btn-sm inputs-add">+ Add Input</button>
+            </div></div>`;
+    }
+    function wireInputsEditor() {
+        const editor = detailBody.querySelector("#inputs-editor");
+        if (!editor) return;
+        const list = editor.querySelector(".inputs-list");
+        const empty = editor.querySelector(".inputs-empty");
+        const sync = () => empty.classList.toggle("hidden", list.children.length > 0);
+        editor.querySelector(".inputs-add").addEventListener("click", () => {
+            list.insertAdjacentHTML("beforeend", inputRowHtml({}));
+            sync();
+            list.lastElementChild.querySelector(".inputs-key").focus();
+        });
+        list.addEventListener("click", (e) => {
+            if (e.target.closest(".inputs-del")) { e.target.closest(".inputs-row").remove(); sync(); }
+        });
+    }
+
     function inputRow(field, label, value) {
         return `<div class="detail-row"><div class="detail-label">${esc(label)}</div>
             <input class="detail-editable-input" data-field="${esc(field)}" value="${esc(String(value))}" spellcheck="false"></div>`;
@@ -1589,6 +1633,33 @@
             }
         }
 
+        // Collect manual-step inputs (key / label / secret per row)
+        const inputsEditor = detailBody.querySelector("#inputs-editor");
+        if (inputsEditor) {
+            const items = [];
+            const seen = new Set();
+            for (const row of inputsEditor.querySelectorAll(".inputs-row")) {
+                const keyEl = row.querySelector(".inputs-key");
+                const key = keyEl.value.trim();
+                const label = row.querySelector(".inputs-label").value.trim();
+                if (!key && !label) continue; // ignore blank rows
+                if (!/^[A-Za-z0-9_-]+$/.test(key) || seen.has(key)) {
+                    detailSaveStatus.textContent = seen.has(key) ? `Input '${key}' is listed twice` : "Input keys use letters, digits, _ or - (no dots or spaces)";
+                    detailSaveStatus.className = "detail-save-status error";
+                    keyEl.focus();
+                    return;
+                }
+                seen.add(key);
+                const item = { key };
+                if (label) item.label = label;
+                if (row.querySelector(".inputs-secret-box").checked) item.secret = true;
+                if (!row.querySelector(".inputs-required-box").checked) item.required = false;
+                const def = row.querySelector(".inputs-default").value;
+                if (def !== "") item.default = def;
+                items.push(item);
+            }
+            updates.inputs = items.length ? items : null;
+        }
         // Collect list fields (print_keys, print_ref)
         detailBody.querySelectorAll(".list-field").forEach(container => {
             const field = container.dataset.listField;
@@ -1974,18 +2045,78 @@
             card.appendChild(refBlock);
         }
 
+        // Values the step asks for (e.g. an OTP). They are saved under this step's name,
+        // so later steps can use them as ${step-name.key}.
+        const inputSpecs = data.manual_inputs || [];
+        const inputEls = [];
+        let inputError = null;
+        if (inputSpecs.length) {
+            const form = document.createElement("div");
+            form.className = "manual-inputs";
+            inputSpecs.forEach((spec, n) => {
+                const row = document.createElement("label");
+                row.className = "manual-input-row";
+                const label = document.createElement("span");
+                label.className = "manual-input-label";
+                label.textContent = spec.label || spec.key;
+                if (spec.required !== false) {
+                    const star = document.createElement("span");
+                    star.className = "manual-input-req";
+                    star.textContent = " *";
+                    label.appendChild(star);
+                }
+                const input = document.createElement("input");
+                input.type = spec.secret ? "password" : "text";
+                input.className = "manual-input";
+                input.value = spec.default || "";
+                input.autocomplete = spec.secret ? "new-password" : "off";
+                input.spellcheck = false;
+                input.setAttribute("data-lpignore", "true");
+                input.placeholder = spec.secret ? "Hidden as you type" : `Enter ${spec.label || spec.key}`;
+                input.dataset.key = spec.key;
+                const ref = document.createElement("span");
+                ref.className = "manual-input-ref";
+                ref.textContent = "${" + data.manual_step_name + "." + spec.key + "}";
+                row.append(label, input, ref);
+                form.appendChild(row);
+                inputEls.push({ spec, input });
+                if (n === 0) setTimeout(() => input.focus(), 50);
+            });
+            inputError = document.createElement("div");
+            inputError.className = "manual-input-error hidden";
+            form.appendChild(inputError);
+            card.appendChild(form);
+        }
+
         const btn = document.createElement("button");
         btn.className = "btn btn-primary manual-done-btn";
-        btn.innerHTML = `<svg class="icon icon-sm" style="margin-right:0.4rem"><use href="#i-play"/></svg> Mark as Done & Continue`;
+        const idleLabel = inputSpecs.length ? "Submit & Continue" : "Mark as Done & Continue";
+        btn.innerHTML = `<svg class="icon icon-sm" style="margin-right:0.4rem"><use href="#i-play"/></svg> ${idleLabel}`;
+        const missingRequired = () => inputEls.some(({ spec, input }) => spec.required !== false && !input.value.trim() && !(spec.default));
+        const refreshBtn = () => { btn.disabled = missingRequired(); };
+        inputEls.forEach(({ input }) => {
+            input.addEventListener("input", () => { refreshBtn(); inputError.classList.add("hidden"); });
+            input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !btn.disabled) { e.preventDefault(); btn.click(); } });
+        });
+        refreshBtn();
         btn.addEventListener("click", async () => {
             btn.disabled = true;
             btn.textContent = "Continuing...";
+            const values = {};
+            inputEls.forEach(({ spec, input }) => { values[spec.key] = input.value; });
             try {
-                await fetch(`/api/run/${runId}/manual-done`, {
+                const res = await fetch(`/api/run/${runId}/manual-done`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ seq: data.manual_seq }),
+                    body: JSON.stringify({ seq: data.manual_seq, values }),
                 });
+                if (res.status === 400 && inputError) {
+                    const err = await res.json();
+                    inputError.textContent = err.error || "Check the values and try again";
+                    inputError.classList.remove("hidden");
+                    btn.innerHTML = `<svg class="icon icon-sm" style="margin-right:0.4rem"><use href="#i-play"/></svg> ${idleLabel}`;
+                    refreshBtn();
+                }
             } catch (e) { /* poll will pick up the state change */ }
         });
         card.appendChild(btn);
