@@ -19,6 +19,7 @@ from api_chain_runner.models import (
     StepDefinition,
     StepResult,
     VALID_CONDITION_OPERATORS,
+    normalize_manual_inputs,
     validate_steps,
 )
 from api_chain_runner.pause import PauseController
@@ -213,6 +214,7 @@ class ChainRunner:
                     headers={},
                     manual=True,
                     instruction=entry.get("instruction", ""),
+                    inputs=normalize_manual_inputs(entry.get("inputs"), entry["name"]),
                     print_ref=entry.get("print_ref"),
                     condition=condition,
                     delay=int(entry.get("delay", 0)),
@@ -225,6 +227,11 @@ class ChainRunner:
                 )
                 steps.append(step)
                 continue
+
+            if "inputs" in entry:
+                raise ConfigurationError(
+                    f"Step '{entry['name']}': 'inputs' is only supported on manual steps."
+                )
 
             # Check required fields for API steps
             for required in ("url", "method"):
@@ -502,6 +509,25 @@ class ChainRunner:
             time.sleep(chunk)
             remaining -= chunk
 
+    def _prompt_manual_inputs(self, step: StepDefinition) -> dict:
+        """Ask for each of a manual step's inputs. Later steps read them as ``${step.key}``."""
+        import getpass
+        values: dict = {}
+        for spec in step.inputs or []:
+            hint = f" [{spec['default']}]" if spec["default"] and not spec["secret"] else ""
+            prompt = f"         ✏️  {spec['label']}{hint}: "
+            while True:
+                raw = getpass.getpass(prompt) if spec["secret"] else input(prompt)
+                value = raw if spec["secret"] else raw.strip()
+                if value == "":
+                    value = spec["default"]
+                if value == "" and spec["required"]:
+                    print("            A value is required.")
+                    continue
+                values[spec["key"]] = value
+                break
+        return values
+
     def _handle_manual_step(self, idx: int, total: int, step: StepDefinition) -> StepResult:
         """Display instruction and wait for user to press Enter."""
         # Temporarily stop the keyboard listener so input() works cleanly
@@ -528,7 +554,10 @@ class ChainRunner:
                     print(f"         📋 {ref} = {value}")
 
         print("         ⏳ Waiting for you to complete the task...")
-        input("         Press Enter to continue ▶ ")
+        if step.inputs:
+            self.store.save(step.name, self._prompt_manual_inputs(step))
+        else:
+            input("         Press Enter to continue ▶ ")
 
         # Restart the keyboard listener
         self.pause_controller = PauseController()

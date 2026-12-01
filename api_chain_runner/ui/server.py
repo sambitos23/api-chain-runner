@@ -20,7 +20,7 @@ import yaml
 from flask import Flask, jsonify, redirect, render_template, request
 
 from api_chain_runner.runner import ChainRunner, _substitute_env_vars
-from api_chain_runner.models import VALID_CONDITION_OPERATORS
+from api_chain_runner.models import VALID_CONDITION_OPERATORS, ConfigurationError, normalize_manual_inputs
 from api_chain_runner.pause import RunStopped
 
 app = Flask(
@@ -171,6 +171,7 @@ def _parse_chain(filepath: str) -> dict:
             "manual": step.get("manual", False),
             "instruction": step.get("instruction", ""),
             "print_ref": step.get("print_ref", []),
+            "inputs": step.get("inputs"),
             "headers": step.get("headers", {}),
             "print_keys": step.get("print_keys", []),
             "payload": step.get("payload"),
@@ -224,6 +225,26 @@ def _validate_step_names(raw: dict) -> None:
         seen.add(normalized)
 
 
+def _checked_manual_inputs(step: dict):
+    """Validate a step's ``inputs`` before it is written, returning the compact form to store (or None)."""
+    if "inputs" not in step or step["inputs"] in (None, [], ""):
+        return None
+    if not step.get("manual"):
+        raise ValueError("inputs are only supported on manual steps")
+    try:
+        normalized = normalize_manual_inputs(step["inputs"], str(step.get("name", "")))
+    except ConfigurationError as exc:
+        raise ValueError(str(exc)) from exc
+    compact = []
+    for spec in normalized or []:
+        extra = {k: v for k, v in (("label", spec["label"] if spec["label"] != spec["key"] else None),
+                                   ("secret", True if spec["secret"] else None),
+                                   ("required", False if not spec["required"] else None),
+                                   ("default", spec["default"] or None)) if v is not None}
+        compact.append({"key": spec["key"], **extra} if extra else spec["key"])
+    return compact
+
+
 def _format_yaml_for_readability(yaml_str: str) -> str:
     """Post-process YAML to add blank lines before each step for better readability."""
     # Add newline before '- name:' if it's not already preceded by a blank line
@@ -239,6 +260,8 @@ def _format_yaml_for_readability(yaml_str: str) -> str:
 _active_runs: dict[str, dict] = {}
 _active_runners: dict[str, ChainRunner] = {}
 _manual_events: dict[str, threading.Event] = {}
+# Values typed into a manual step's input form, handed from the request thread to the run thread.
+_manual_values: dict[str, dict] = {}
 # Runners kept alive after a stop-on-fail abort so the failed step can be
 # retried with the same response store (context). Keyed by run_id.
 _retry_contexts: dict[str, dict] = {}
@@ -494,6 +517,7 @@ def _run_chain_thread_inner(
                 "manual_step_name": "",
                 "manual_print_ref": [],
                 "manual_seq": 0,
+                "manual_inputs": [],
                 "current_step": 0,
                 "results": [],
                 "error": None,
@@ -599,6 +623,7 @@ def _run_chain_thread_inner(
                     if manual_evt:
                         manual_evt.clear()
 
+                    _manual_values.pop(run_id, None)
                     with _run_lock:
                         # A new sequence number per manual step lets the UI tell back-to-back
                         # manual steps apart even if it never sees the gap between them.
@@ -607,6 +632,7 @@ def _run_chain_thread_inner(
                         _active_runs[run_id]["manual_instruction"] = step.instruction or ""
                         _active_runs[run_id]["manual_step_name"] = step.name
                         _active_runs[run_id]["manual_print_ref"] = resolved_refs
+                        _active_runs[run_id]["manual_inputs"] = list(step.inputs or [])
 
                     # Block until the user clicks "Mark as Done" in the UI
                     if manual_evt:
@@ -617,8 +643,13 @@ def _run_chain_thread_inner(
                         _active_runs[run_id]["manual_instruction"] = ""
                         _active_runs[run_id]["manual_step_name"] = ""
                         _active_runs[run_id]["manual_print_ref"] = []
+                        _active_runs[run_id]["manual_inputs"] = []
                     if runner.pause_controller.stop_requested:
+                        _manual_values.pop(run_id, None)
                         raise RunStopped()
+                    if step.inputs:
+                        # Saved like a response, so later steps use ${this-step.key}.
+                        runner.store.save(step.name, _manual_values.pop(run_id, {}))
 
                     step_result = {
                         "step_name": step.name,
@@ -731,6 +762,7 @@ def _run_chain_thread(
     finally:
         with _run_lock:
             status = (_active_runs.get(run_id) or {}).get("status")
+        _manual_values.pop(run_id, None)
         if status != "aborted":  # an aborted run may still be retried, so keep its files
             _cleanup_run_files(run_id)
 
@@ -853,8 +885,16 @@ def api_step_update(flow_path, step_index):
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
 
+        if "inputs" in updates:
+            try:
+                probe = {**step, "manual": step.get("manual") or updates.get("manual")}
+                probe["inputs"] = updates["inputs"]
+                updates["inputs"] = _checked_manual_inputs(probe)
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
+
         # Apply updates to allowed fields
-        allowed = {"name", "payload", "headers", "url", "unique_fields", "delay", "continue_on_error", "method", "files", "print_keys", "polling", "eval_keys", "eval_condition", "success_message", "failure_message", "manual", "instruction", "print_ref", "retry", "condition"}
+        allowed = {"name", "payload", "headers", "url", "unique_fields", "delay", "continue_on_error", "method", "files", "print_keys", "polling", "eval_keys", "eval_condition", "success_message", "failure_message", "manual", "instruction", "print_ref", "retry", "condition", "inputs"}
         for key, value in updates.items():
             if key not in allowed:
                 continue
@@ -939,6 +979,16 @@ def api_step_add(flow_path):
         return jsonify({"error": "step must be a mapping"}), 400
     if new_step.get("manual") is True and not str(new_step.get("instruction") or "").strip():
         return jsonify({"error": "manual steps need an instruction"}), 400
+    if "inputs" in new_step:
+        try:
+            checked = _checked_manual_inputs(new_step)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        new_step = dict(new_step)
+        if checked:
+            new_step["inputs"] = checked
+        else:
+            new_step.pop("inputs", None)
 
     try:
         with open(abs_path, "r", encoding="utf-8") as f:
@@ -1358,6 +1408,26 @@ def api_run_manual_done(run_id):
     if seq is not None and seq != run.get("manual_seq"):
         # A late click for a manual step that has already finished must not complete the next one.
         return jsonify({"error": "that manual step is no longer waiting"}), 409
+    spec = run.get("manual_inputs") or []
+    if spec:
+        values = body.get("values")
+        if not isinstance(values, dict):
+            return jsonify({"error": "values are required for this step"}), 400
+        cleaned, missing = {}, []
+        for field in spec:
+            raw = values.get(field["key"])
+            if raw is None or raw == "":
+                raw = field.get("default", "")
+            if not isinstance(raw, str) or len(raw) > 4000:
+                return jsonify({"error": f"'{field['key']}' must be text of at most 4000 characters"}), 400
+            value = raw if field.get("secret") else raw.strip()
+            if value == "" and field.get("required", True):
+                missing.append(field["key"])
+            cleaned[field["key"]] = value
+        if missing:
+            labels = ", ".join(f["label"] for f in spec if f["key"] in missing)
+            return jsonify({"error": f"Enter a value for: {labels}", "missing": missing}), 400
+        _manual_values[run_id] = cleaned
     evt.set()
     return jsonify({"success": True})
 

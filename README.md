@@ -89,6 +89,7 @@ chain:
 | `manual` | No | bool | If `true`, this is a manual step — no HTTP call, just shows instructions |
 | `instruction` | No* | string | Text shown to the user during a manual step (*required if `manual: true`) |
 | `print_ref` | No | list | List of `step.key` references to print from previous steps (for manual steps) |
+| `inputs` | No | list | Manual steps only: values to ask for (e.g. an OTP), saved as `${step.key}`; each item is a key or `{key, label, secret, required, default}` |
 | `condition` | No | object/list | Only execute this step if previous step(s) match condition(s) |
 | `continue_on_error` | No | bool | If `false`, chain stops on failure (default: `true`) |
 | `retry` | No | object/bool | Retry configuration for transient failures (default: 3 attempts on timeout/connection/5xx) |
@@ -461,6 +462,35 @@ Console output:
 ```
 
 Manual steps are logged to CSV as `MANUAL — completed by user`.
+
+#### Asking for a value (inputs)
+
+A manual step can ask for values, such as an OTP, and later steps use them like a response field. Add `inputs` to the step:
+
+```yaml
+- name: enter-otp
+  manual: true
+  instruction: "Check the SMS and enter the OTP"
+  inputs:
+    - otp                    # short form: just the key
+    - key: pin
+      label: Account PIN     # shown next to the box (default: the key)
+      secret: true           # hide the value while typing
+      required: false        # default is true
+      default: "0000"        # used when left empty
+
+- name: verify-otp
+  url: "https://api.example.com/verify?otp=${enter-otp.otp}"
+  method: POST
+  payload:
+    otp: "${enter-otp.otp}"
+```
+
+- Values are saved under the step's name, so `${enter-otp.otp}` works in URLs, headers, payloads, conditions and `print_ref`.
+- Keys use letters, digits, `_` or `-` (no dots or spaces). Required inputs must be filled before the step can continue.
+- In the web UI the popup shows one box per input (masked when `secret: true`) and the button changes to **Submit & Continue**. In the terminal you are prompted for each input; secret ones use a hidden prompt.
+- Values are kept in memory for the run. They are not written to the results file, the UI run status or the logs.
+- `inputs` is only valid on manual steps. In the UI, the step drawer has an **Inputs** editor for manual steps (key, label, secret).
 
 ### Conditional Steps
 

@@ -342,4 +342,4 @@ def test_manual_done_without_seq_still_works(tmp_path, monkeypatch, executed):
 
 def test_overlay_is_rebuilt_when_the_manual_step_changes():
     assert "manualOverlaySeq === data.manual_seq" in FLOW_JS
-    assert "JSON.stringify({ seq: data.manual_seq })" in FLOW_JS
+    assert "JSON.stringify({ seq: data.manual_seq, values })" in FLOW_JS
