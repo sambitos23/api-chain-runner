@@ -518,6 +518,7 @@ def _run_chain_thread_inner(
                 "manual_print_ref": [],
                 "manual_seq": 0,
                 "manual_inputs": [],
+                "manual_unresolved": [],
                 "current_step": 0,
                 "results": [],
                 "error": None,
@@ -624,12 +625,15 @@ def _run_chain_thread_inner(
                         manual_evt.clear()
 
                     _manual_values.pop(run_id, None)
+                    # ${step.key} in the instruction is filled from earlier responses.
+                    instruction_text, instruction_unresolved = runner.resolve_text(step.instruction or "")
                     with _run_lock:
                         # A new sequence number per manual step lets the UI tell back-to-back
                         # manual steps apart even if it never sees the gap between them.
                         _active_runs[run_id]["manual_seq"] = _active_runs[run_id].get("manual_seq", 0) + 1
                         _active_runs[run_id]["waiting_manual"] = True
-                        _active_runs[run_id]["manual_instruction"] = step.instruction or ""
+                        _active_runs[run_id]["manual_instruction"] = instruction_text
+                        _active_runs[run_id]["manual_unresolved"] = instruction_unresolved
                         _active_runs[run_id]["manual_step_name"] = step.name
                         _active_runs[run_id]["manual_print_ref"] = resolved_refs
                         _active_runs[run_id]["manual_inputs"] = list(step.inputs or [])
@@ -641,6 +645,7 @@ def _run_chain_thread_inner(
                     with _run_lock:
                         _active_runs[run_id]["waiting_manual"] = False
                         _active_runs[run_id]["manual_instruction"] = ""
+                        _active_runs[run_id]["manual_unresolved"] = []
                         _active_runs[run_id]["manual_step_name"] = ""
                         _active_runs[run_id]["manual_print_ref"] = []
                         _active_runs[run_id]["manual_inputs"] = []

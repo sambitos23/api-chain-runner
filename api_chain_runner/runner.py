@@ -1,8 +1,10 @@
 """ChainRunner — top-level orchestrator for chained API execution."""
 
 from __future__ import annotations
+import json
 import os
 import re
+import textwrap
 import time
 import yaml
 from datetime import datetime, timezone, timedelta
@@ -509,6 +511,30 @@ class ChainRunner:
             time.sleep(chunk)
             remaining -= chunk
 
+    _TEXT_REF = re.compile(r"\$\{([^}]+)\}")
+
+    def resolve_text(self, text: str) -> tuple[str, list[str]]:
+        """Fill ``${step.key}`` references inside free text (e.g. a manual step's instruction).
+
+        Unlike request fields, a reference that cannot be resolved (the step has not run,
+        or the key is missing) is left as written instead of raising, because the person
+        reading the instruction still needs to see the rest. Returns the text and the
+        references that stayed unresolved.
+        """
+        unresolved: list[str] = []
+
+        def fill(match: re.Match) -> str:
+            try:
+                value = self.resolver.resolve(match.group(0))
+            except (ReferenceError, KeyError, ValueError):
+                unresolved.append(match.group(1))
+                return match.group(0)
+            if isinstance(value, (dict, list)):
+                return json.dumps(value, ensure_ascii=False)
+            return str(value)
+
+        return self._TEXT_REF.sub(fill, text or ""), unresolved
+
     def _prompt_manual_inputs(self, step: StepDefinition) -> dict:
         """Ask for each of a manual step's inputs. Later steps read them as ``${step.key}``."""
         import getpass
@@ -538,9 +564,21 @@ class ChainRunner:
         print(f"         │  📋 MANUAL STEP{' '*35}│")
         print(f"         │{' '*51}│")
         if step.instruction:
-            for line in step.instruction.strip().splitlines():
-                padded = line[:49].ljust(49)
-                print(f"         │  {padded}│")
+            instruction, unresolved = self.resolve_text(step.instruction)
+
+            def emit(line: str) -> None:
+                # Wrap at word boundaries; a long link stays whole (and may poke out of the box)
+                # so it can still be copied intact.
+                for part in (textwrap.wrap(line, 49, break_long_words=False, break_on_hyphens=False) or [""]):
+                    if len(part) > 49:
+                        print(f"         │  {part}")
+                    else:
+                        print(f"         │  {part.ljust(49)}│")
+
+            for line in instruction.strip().splitlines():
+                emit(line)
+            if unresolved:
+                emit("(not filled in yet: " + ", ".join(unresolved) + ")")
         print(f"         │{' '*51}│")
         print(f"         └{'─'*50}┘")
 
