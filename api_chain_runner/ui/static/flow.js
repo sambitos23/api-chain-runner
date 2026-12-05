@@ -1998,6 +1998,29 @@
     let manualOverlayEl = null;
     let manualOverlaySeq = null;
 
+    // Split text into plain pieces and http(s) links. Punctuation that ends a sentence stays outside the link.
+    function splitLinks(text) {
+        const parts = [];
+        const re = /https?:\/\/[^\s<>"]+/g;
+        let last = 0, m;
+        while ((m = re.exec(text)) !== null) {
+            let url = m[0];
+            for (;;) {
+                const c = url[url.length - 1];
+                if (".,;:!?'\"]}".includes(c)) url = url.slice(0, -1);
+                else if (c === ")" && (url.match(/\)/g) || []).length > (url.match(/\(/g) || []).length) url = url.slice(0, -1);
+                else break;
+            }
+            if (/^https?:\/\/$/.test(url)) continue; // a bare scheme is not a link
+            if (m.index > last) parts.push({ text: text.slice(last, m.index) });
+            parts.push({ text: url, href: url });
+            last = m.index + url.length;
+            re.lastIndex = last;
+        }
+        if (last < text.length) parts.push({ text: text.slice(last) });
+        return parts.length ? parts : [{ text }];
+    }
+
     function showManualOverlay(runId, data) {
         if (manualOverlayEl) {
             // Back-to-back manual steps can switch between two polls, so compare the step's sequence number.
@@ -2023,9 +2046,25 @@
             const lines = data.manual_instruction.split("\n").filter(l => l.trim());
             lines.forEach(line => {
                 const p = document.createElement("p");
-                p.textContent = line;
+                splitLinks(line).forEach(part => {
+                    if (!part.href) { p.appendChild(document.createTextNode(part.text)); return; }
+                    const a = document.createElement("a");
+                    a.className = "manual-link";
+                    a.href = part.href;
+                    a.textContent = part.text;
+                    a.target = "_blank";
+                    a.rel = "noopener noreferrer";
+                    a.title = "Opens in a new tab";
+                    p.appendChild(a);
+                });
                 instrBlock.appendChild(p);
             });
+            if (data.manual_unresolved && data.manual_unresolved.length) {
+                const note = document.createElement("p");
+                note.className = "manual-unresolved";
+                note.textContent = `Not filled in yet: ${data.manual_unresolved.map(r => "${" + r + "}").join(", ")} (that step has not run or has no such key)`;
+                instrBlock.appendChild(note);
+            }
             card.appendChild(instrBlock);
         }
 

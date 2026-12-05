@@ -367,6 +367,22 @@ Pause the chain for manual actions (e.g. filling a form in a browser):
     - "generate-link.link"
 ```
 
+#### Using responses and links in the instruction
+
+The `instruction` text can use `${step.key}` references, which are filled in from earlier responses when the step runs, and links:
+
+```yaml
+- name: check-lead
+  manual: true
+  instruction: |
+    Hello ${create-lead.leadId}, open https://portal.example.com/leads/${create-lead.leadId}
+    and confirm the documents look right.
+```
+
+- A reference that can't be filled in yet (the step hasn't run, or the key doesn't exist) is left as written, and the popup adds a "Not filled in yet" note listing it. The step still runs.
+- In the web UI, `http://` and `https://` links in the instruction are clickable and open in a new tab. A full stop, comma or closing bracket at the end of a link is not part of it.
+- In the terminal, long lines wrap, and a long link is kept whole (it may extend past the box edge) so you can copy it.
+
 #### Asking for a value (inputs)
 
 A manual step can ask for values, such as an OTP, and later steps use them like a response field. Add `inputs` to the step:
