@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Test cases · {{ chain.name }} — API Chain Runner</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body class="tc-body">
+    {% include 'icons.html' %}
+    <aside class="sidebar">
+        <div class="sidebar-header">
+            <div class="logo">
+                <svg class="icon icon-logo"><use href="#i-chain"/></svg>
+                <span class="logo-text">Chain Runner</span>
+            </div>
+            <button class="theme-toggle" id="theme-toggle" title="Toggle theme">
+                <span class="theme-icon-dark"><svg class="icon"><use href="#i-moon"/></svg></span>
+                <span class="theme-icon-light"><svg class="icon"><use href="#i-sun"/></svg></span>
+            </button>
+        </div>
+        <nav class="sidebar-nav">
+            <div class="nav-section">
+                <span class="nav-label">Navigation</span>
+                <a href="/" class="nav-item"><svg class="icon"><use href="#i-grid"/></svg> Dashboard</a>
+            </div>
+            <div class="nav-section">
+                <span class="nav-label">This Flow</span>
+                <a href="/flow/{{ flow_path }}" class="nav-item nav-file-item" data-file-name="{{ chain.name }}"><svg class="icon"><use href="#i-flow"/></svg><span class="nav-file-name">Flow View</span></a>
+                <a href="#" class="nav-item active"><svg class="icon"><use href="#i-cases"/></svg> Test cases</a>
+                <a href="/flow/{{ flow_path }}/docs" class="nav-item"><svg class="icon"><use href="#i-file"/></svg> Documentation</a>
+            </div>
+            <div class="nav-section nav-steps-section">
+                <span class="nav-label">Steps <span class="nav-count">{{ chain.steps | length }}</span></span>
+                <div id="tc-nav-steps" class="sidebar-steps" role="list"></div>
+            </div>
+        </nav>
+        {% include 'env_button.html' %}
+    </aside>
+    {% include 'env_modal.html' %}
+    {% include 'about_modal.html' %}
+
+    <main class="main-content dot-bg">
+        <div class="topbar">
+            <div class="breadcrumb">
+                <svg class="icon icon-sm"><use href="#i-chain"/></svg>
+                <a href="/">Flows</a>
+                <span class="bc-sep">/</span>
+                <a href="/flow/{{ flow_path }}">{{ chain.name }}</a>
+                <span class="bc-sep">/</span>
+                <span>Test cases</span>
+            </div>
+            <div class="topbar-actions">
+                <span id="tc-save-status" class="detail-save-status"></span>
+                <button id="tc-save" type="button" class="btn btn-subtle" disabled title="Save to the cases file (Ctrl/Cmd + S)">
+                    <svg class="icon icon-sm"><use href="#i-save"/></svg> <span id="tc-save-label">Save</span>
+                </button>
+                <span class="topbar-sep"></span>
+                <button id="tc-pause" type="button" class="btn btn-subtle hidden"><svg class="icon icon-sm"><use href="#i-pause"/></svg> Pause</button>
+                <button id="tc-resume" type="button" class="btn btn-primary hidden"><svg class="icon icon-sm"><use href="#i-play"/></svg> Resume</button>
+                <button id="tc-stop" type="button" class="btn btn-danger hidden" title="End every case where it is"><svg class="icon icon-sm"><use href="#i-stop"/></svg> Stop</button>
+                <button id="tc-run" type="button" class="btn btn-primary" disabled title="Tick the test cases you want to run">
+                    <svg class="icon icon-sm"><use href="#i-play"/></svg> <span id="tc-run-label">Run cases</span>
+                </button>
+                <span id="tc-run-status" class="run-status-badge"></span>
+            </div>
+        </div>
+
+        <div class="page-content tc-page">
+            <header class="tc-head">
+                <div class="tc-head-text">
+                    <h1>Test cases</h1>
+                    <p class="page-subtitle"><span id="tc-count">Loading…</span> · <code id="tc-file" class="tc-file"></code></p>
+                </div>
+                <div class="tc-tools">
+                    <label class="tc-field" title="Leading steps that run once and are shared by every case, with whatever they return. Put only things like auth here. A step that creates data (a lead, an order) belongs outside it, so each case gets its own.">
+                        <span>Shared setup</span>
+                        <select id="tc-setup" class="form-select"></select>
+                    </label>
+                    <label class="tc-field" title="How many cases run at the same time. Empty = all at once, 1 = one after another">
+                        <span>Parallel</span>
+                        <input id="tc-parallel" type="number" min="1" placeholder="all" class="form-input tc-parallel" aria-label="Cases run at the same time (empty for all at once)">
+                    </label>
+                    <button id="tc-add" type="button" class="btn btn-subtle"><svg class="icon icon-sm"><use href="#i-plus"/></svg> Add test case</button>
+                </div>
+            </header>
+
+            <div id="tc-error" class="tc-banner tc-banner-error hidden" role="alert"></div>
+
+            <div id="tc-manual-banner" class="tc-banner tc-banner-wait hidden" role="status"></div>
+
+            <div id="tc-pickbar" class="tc-banner tc-banner-pick hidden" role="status" aria-live="polite"></div>
+
+            <div id="tc-table-wrap" class="tc-table-wrap">
+                <table id="tc-table" class="tc-table" aria-label="Test cases by step"></table>
+            </div>
+
+            <div id="tc-empty" class="tc-empty hidden">
+                <svg class="icon icon-xl"><use href="#i-cases"/></svg>
+                <h2>No test cases yet</h2>
+                <p>Each row is a test case and each column is a step of this flow. Click a cell to change what that step sends in this case, then pick the step whose response the case checks.</p>
+                <button id="tc-add-first" type="button" class="btn btn-primary"><svg class="icon icon-sm"><use href="#i-plus"/></svg> Add your first test case</button>
+            </div>
+
+            <p class="tc-hint" id="tc-hint">Tick cases to run them. Click any cell to change that step for one case, check its response, or see what came back. <kbd>Ctrl/Cmd</kbd> + click or drag over cells (or click a step's header) to run only those steps. Tick one case, then <kbd>Shift</kbd> + click another to tick every case between them. <kbd>Ctrl/Cmd</kbd> + <kbd>S</kbd> saves.</p>
+
+            <section id="tc-results" class="tc-results" aria-label="Results">
+                <div class="tc-res-head">
+                    <div class="rp-tabs tc-res-tabs" role="tablist">
+                        <button type="button" class="rp-tab active" role="tab" aria-selected="true" id="tc-res-tab">Results<span class="rp-count" id="tc-res-count"></span></button>
+                    </div>
+                    <div class="tc-res-tools">
+                        <span class="tc-muted" id="tc-res-sub"></span>
+                        <button type="button" id="tc-rerun" class="rp-btn rp-btn-sm hidden"><svg class="icon icon-sm"><use href="#i-retry"/></svg><span id="tc-rerun-label">Re-run failed</span></button>
+                        <a id="tc-chart" class="rp-btn rp-btn-sm hidden" href="#" title="See each case's run drawn on the flow chart"><svg class="icon icon-sm"><use href="#i-flow"/></svg><span>View on chart</span></a>
+                        <a id="tc-sum-csv" class="rp-btn rp-btn-sm hidden" href="#" download><svg class="icon icon-sm"><use href="#i-download"/></svg><span>Summary CSV</span></a>
+                        <a id="tc-res-csv" class="rp-btn rp-btn-sm hidden" href="#" download><svg class="icon icon-sm"><use href="#i-download"/></svg><span>Responses CSV</span></a>
+                        <label class="tc-res-wrapbox"><input type="checkbox" id="tc-res-wrap-text" class="rp-check"> Wrap text</label>
+                    </div>
+                </div>
+                <div id="tc-res-bar" class="tc-res-bar hidden" aria-label="Outcome of each case"></div>
+                <div id="tc-res-empty" class="tc-res-empty">
+                    <svg class="icon icon-xl"><use href="#i-play"/></svg>
+                    <p>Run some cases to see every step's response here.</p>
+                    <small>One row per case, one column per step, like the table above. Click a response to read it in full.</small>
+                </div>
+                <div id="tc-res-wrap" class="tc-table-wrap tc-res-wrap hidden">
+                    <table id="tc-res-table" class="tc-table tc-res-table" aria-label="Responses by case and step"></table>
+                </div>
+            </section>
+        </div>
+    </main>
+
+    <!-- Cell inspector: what a case changes in one step, what it checks, and what came back -->
+    <aside id="tc-drawer" class="tc-drawer hidden" aria-labelledby="tc-drawer-title" role="dialog">
+        <header class="tc-drawer-head">
+            <div class="tc-drawer-titles">
+                <span id="tc-drawer-case" class="tc-drawer-case"></span>
+                <h3 id="tc-drawer-title"></h3>
+            </div>
+            <div class="tc-drawer-nav">
+                <button id="tc-drawer-prev" type="button" class="rp-icon-btn" title="Previous step (Alt + ←)" aria-label="Previous step"><svg class="icon icon-sm tc-flip"><use href="#i-arrow-right"/></svg></button>
+                <button id="tc-drawer-next" type="button" class="rp-icon-btn" title="Next step (Alt + →)" aria-label="Next step"><svg class="icon icon-sm"><use href="#i-arrow-right"/></svg></button>
+                <button id="tc-drawer-close" type="button" class="rp-icon-btn" aria-label="Close" title="Close (Esc)"><svg class="icon"><use href="#i-x"/></svg></button>
+            </div>
+        </header>
+        <div class="rp-tabs tc-drawer-tabs" role="tablist">
+            <button type="button" class="rp-tab" data-tab="changes">Changes<span class="rp-count" id="tc-tab-changes"></span></button>
+            <button type="button" class="rp-tab" data-tab="check">Check<span class="rp-dot" id="tc-tab-check"></span></button>
+            <button type="button" class="rp-tab" data-tab="response">Response<span class="rp-dot" id="tc-tab-response"></span></button>
+        </div>
+        <div id="tc-drawer-body" class="tc-drawer-body"></div>
+    </aside>
+
+    <div id="tc-stop-modal" class="modal-overlay stop-confirm-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="tc-stop-title">
+        <div class="modal-panel delete-confirm-panel">
+            <div class="modal-header">
+                <h3 id="tc-stop-title">Stop every case?</h3>
+                <button id="tc-stop-close" type="button" class="btn-icon-only" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button>
+            </div>
+            <div class="modal-body">
+                <p id="tc-stop-text">Running cases end at their current step and cases that have not started are skipped.</p>
+                <p id="tc-stop-note" class="delete-confirm-warning">The results so far stay in the table.</p>
+            </div>
+            <div class="modal-footer">
+                <button id="tc-stop-cancel" type="button" class="btn btn-ghost btn-sm">Keep running</button>
+                <button id="tc-stop-ok" type="button" class="btn btn-sm delete-confirm-btn"><svg class="icon icon-sm"><use href="#i-stop"/></svg> Stop</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="tc-toast" class="tc-toast hidden" role="status" aria-live="polite"></div>
+
+    <script id="chain-json" type="application/json">{{ chain | tojson | safe }}</script>
+    <script>
+        const CHAIN_DATA = JSON.parse(document.getElementById('chain-json').textContent);
+        const FLOW_PATH = '{{ flow_path }}';
+    </script>
+    <script src="{{ url_for('static', filename='theme.js') }}"></script>
+    <script src="{{ url_for('static', filename='notice.js') }}"></script>
+    <script src="{{ url_for('static', filename='sidebar.js') }}"></script>
+    <script src="{{ url_for('static', filename='env.js') }}"></script>
+    <script src="{{ url_for('static', filename='about.js') }}"></script>
+    <script src="{{ url_for('static', filename='typehint.js') }}"></script>
+    <script src="{{ url_for('static', filename='manual_overlay.js') }}"></script>
+    <script src="{{ url_for('static', filename='cases_page.js') }}"></script>
+</body>
+</html>

@@ -33,6 +33,9 @@
                 <a href="#" class="nav-item nav-file-item active" data-file-name="{{ chain.name }}">
                     <svg class="icon"><use href="#i-flow"/></svg><span class="nav-file-name">{{ chain.name }}</span>
                 </a>
+                <a href="/flow/{{ flow_path }}/cases" class="nav-item">
+                    <svg class="icon"><use href="#i-cases"/></svg> Test cases
+                </a>
                 <a href="/flow/{{ flow_path }}/docs" class="nav-item">
                     <svg class="icon"><use href="#i-file"/></svg> Documentation
                 </a>
@@ -97,9 +100,10 @@
                     {% endif %}
                     <div class="info-chip info-chip-hint">
                         <span class="chip-label">Tip</span>
-                        <span class="chip-value">Ctrl/Cmd + click steps to run only those</span>
+                        <span class="chip-value">Ctrl/Cmd + click or drag over steps to run only those</span>
                     </div>
                 </div>
+                <div id="cases-tabs" class="cases-tabs hidden" role="tablist" aria-label="Runs"></div>
                 <div class="flow-canvas-wrapper">
                     <div id="flow-canvas" class="flow-canvas"></div>
                 </div>
@@ -292,6 +296,8 @@
     <script src="{{ url_for('static', filename='sidebar.js') }}"></script>
     <script src="{{ url_for('static', filename='env.js') }}"></script>
     <script src="{{ url_for('static', filename='about.js') }}"></script>
+    <script src="{{ url_for('static', filename='typehint.js') }}"></script>
+    <script src="{{ url_for('static', filename='manual_overlay.js') }}"></script>
     <script src="{{ url_for('static', filename='flow.js') }}"></script>
 </body>
 </html>

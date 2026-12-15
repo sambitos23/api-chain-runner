@@ -10,9 +10,11 @@ import yaml
 from api_chain_runner.models import ConfigurationError, normalize_manual_inputs
 from api_chain_runner.runner import ChainRunner
 from api_chain_runner.ui import server
+from tests.ui_source import flow_js_text
+from tests.tables import rows_as_one_test
 
 ROOT = Path(__file__).resolve().parents[1] / "api_chain_runner/ui"
-FLOW_JS = (ROOT / "static/flow.js").read_text(encoding="utf-8")
+FLOW_JS = flow_js_text()
 
 CHAIN = """
 chain:
@@ -48,7 +50,7 @@ def test_inputs_accept_names_and_mappings_and_fill_defaults():
     assert normalize_manual_inputs(None) is None
 
 
-@pytest.mark.parametrize(
+@rows_as_one_test(
     "raw",
     [[], "otp", [5], [{"label": "x"}], ["a.b"], ["has space"], ["otp", "otp"], [{"key": "a", "secret": "yes"}], [{"key": "a", "label": 3}]],
 )

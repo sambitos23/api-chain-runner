@@ -5,6 +5,7 @@ import json
 import os
 import re
 import textwrap
+import threading
 import time
 import yaml
 from datetime import datetime, timezone, timedelta
@@ -27,6 +28,9 @@ from api_chain_runner.models import (
 from api_chain_runner.pause import PauseController
 from api_chain_runner.resolver import ReferenceResolver
 from api_chain_runner.store import ResponseStore
+
+# A plain number written as text, such as 10, -3.5 or .8 (not 007x, inf or nan).
+_NUMBER_TEXT = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$")
 
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -332,39 +336,95 @@ class ChainRunner:
             self.store.save("vars", variables)
 
     @staticmethod
+    def _as_number(value):
+        """The value as a float when it is a real number or a string that is plainly one ("9.5"); otherwise None."""
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            return float(value)
+        if isinstance(value, str) and _NUMBER_TEXT.match(value.strip()):
+            return float(value)
+        return None
+
+    @staticmethod
+    def _text_of(value):
+        """The text a number, string or boolean is searched as (booleans as true / false); None for anything else."""
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        if isinstance(value, (str, int, float)):
+            return str(value)
+        return None
+
+    @staticmethod
+    def _same_value(actual, expected) -> bool:
+        """``equals``: text for strings, the same number for numbers (1.0 equals 1), any letter case for true / false."""
+        if isinstance(actual, bool):
+            return str(expected).strip().lower() == str(actual).lower()
+        if str(actual) == str(expected):
+            return True
+        if isinstance(actual, (int, float)):
+            wanted = ChainRunner._as_number(expected)
+            return wanted is not None and float(actual) == wanted
+        return False
+
+    @staticmethod
+    def _contains(actual, expected):
+        """True / False, or None when there is nothing to search (null, an object with no text)."""
+        if isinstance(actual, (list, tuple)):
+            return any(ChainRunner._same_value(item, expected) for item in actual)
+        if isinstance(actual, dict):
+            return expected in actual
+        text = ChainRunner._text_of(actual)
+        if text is None:
+            return None
+        if isinstance(actual, bool):
+            return str(expected).strip().lower() in text
+        return str(expected) in text
+
+    @staticmethod
     def condition_matches(actual, condition: ConditionConfig) -> bool:
-        """Return whether an extracted value satisfies a configured condition."""
+        """Return whether an extracted value satisfies a configured condition.
+
+        Text, numbers and true / false all work with every operator: ``equals`` and ``contains`` look at the
+        value as text (numbers also match when they are the same number), and ``>`` ``<`` compare numbers as
+        numbers, text that is plainly a number as a number, and other text alphabetically.
+        """
         operator = condition.operator or "equals"
         expected = condition.expected_value
 
         if operator == "equals":
-            return str(actual) == str(expected)
+            return ChainRunner._same_value(actual, expected)
         if operator == "not_equals":
-            return str(actual) != str(expected)
-        if operator == "contains":
-            try:
-                return expected in actual
-            except TypeError:
-                return False
-        if operator == "not_contains":
-            try:
-                return expected not in actual
-            except TypeError:
-                return True
+            return not ChainRunner._same_value(actual, expected)
+        if operator in {"contains", "not_contains"}:
+            found = ChainRunner._contains(actual, expected)
+            if found is None:
+                return operator == "not_contains"
+            return found if operator == "contains" else not found
         if operator == "is_null":
             return actual is None
         if operator == "is_not_null":
             return actual is not None
         if operator in {"starts_with", "ends_with"}:
-            if not isinstance(actual, str):
+            text = ChainRunner._text_of(actual)
+            if text is None:
                 return False
-            return (actual.startswith if operator == "starts_with" else actual.endswith)(str(expected))
+            wanted = str(expected)
+            if isinstance(actual, bool):
+                text, wanted = text, wanted.strip().lower()
+            return (text.startswith if operator == "starts_with" else text.endswith)(wanted)
 
         try:
             if isinstance(actual, bool):
                 comparable_expected = str(expected).lower() == "true"
             elif isinstance(actual, (int, float)):
                 comparable_expected = float(expected)
+            elif isinstance(actual, str):
+                actual_number, expected_number = ChainRunner._as_number(actual), ChainRunner._as_number(expected)
+                if actual_number is not None and expected_number is not None:
+                    actual, comparable_expected = actual_number, expected_number
+                else:
+                    comparable_expected = str(expected)
             else:
                 comparable_expected = str(expected)
             if operator == "greater_than":
@@ -380,8 +440,23 @@ class ChainRunner:
 
         return False
 
-    def run(self) -> ChainResult:
+    # One manual prompt at a time when several runs share a terminal (test cases in parallel).
+    _prompt_lock = threading.RLock()
+
+    def run(
+        self,
+        *,
+        interactive: bool = True,
+        start_idx: int = 0,
+        selected: set[int] | None = None,
+        finalize: bool = True,
+    ) -> ChainResult:
         """Execute all steps in the chain sequentially.
+
+        ``interactive=False`` skips the keyboard pause listener (for runs that share a
+        terminal), ``start_idx`` skips steps already done by a shared setup, ``selected``
+        limits the run to those step indexes, and ``finalize=False`` leaves writing the
+        results file to the caller.
 
         For each step, the executor resolves references, generates unique
         data, makes the HTTP call, stores the response, and logs the result.
@@ -398,15 +473,20 @@ class ChainRunner:
         total = len(self.steps)
         chain_name = Path(self.config_path).stem
 
+        self.interactive = interactive
         print(f"\n{'='*60}")
         print(f"  Running chain: {chain_name} ({total} steps)")
-        print("  Press 'p' to pause, 'r' to resume")
+        if interactive:
+            print("  Press 'p' to pause, 'r' to resume")
         print(f"{'='*60}\n")
 
-        self.pause_controller.start()
+        if interactive:
+            self.pause_controller.start()
 
         try:
             for idx, step in enumerate(self.steps, 1):
+                if idx - 1 < start_idx or (selected is not None and idx - 1 not in selected):
+                    continue
                 self.pause_controller.wait_if_paused()
 
                 # Check conditions — skip step if any condition not met
@@ -483,16 +563,19 @@ class ChainRunner:
                     print(f"\n⛔ Chain aborted at step '{step.name}' (continue_on_error=false)")
                     break
         finally:
-            self.pause_controller.stop()
+            if interactive:
+                self.pause_controller.stop()
 
-        self.logger.finalize()
+        if finalize:
+            self.logger.finalize()
 
         passed = sum(1 for r in results if r.success)
         failed = len(results) - passed
 
         print(f"\n{'='*60}")
         print(f"  Done: {passed} passed, {failed} failed out of {len(results)} steps")
-        print(f"  Results saved to: {self.logger._output_path}")
+        if finalize:
+            print(f"  Results saved to: {self.logger._output_path}")
         print(f"{'='*60}\n")
 
         return ChainResult(
@@ -556,8 +639,17 @@ class ChainRunner:
 
     def _handle_manual_step(self, idx: int, total: int, step: StepDefinition) -> StepResult:
         """Display instruction and wait for user to press Enter."""
+        if getattr(self, "interactive", True):
+            return self._handle_manual_step_unlocked(idx, total, step)
+        # Several runs share this terminal: show and answer one manual step at a time.
+        with ChainRunner._prompt_lock:
+            return self._handle_manual_step_unlocked(idx, total, step)
+
+    def _handle_manual_step_unlocked(self, idx: int, total: int, step: StepDefinition) -> StepResult:
+        interactive = getattr(self, "interactive", True)
         # Temporarily stop the keyboard listener so input() works cleanly
-        self.pause_controller.stop()
+        if interactive:
+            self.pause_controller.stop()
 
         print(f"[{idx}/{total}] ▶ {step.name}")
         print(f"         ┌{'─'*50}┐")
@@ -598,9 +690,10 @@ class ChainRunner:
             input("         Press Enter to continue ▶ ")
 
         # Restart the keyboard listener
-        self.pause_controller = PauseController()
-        self.pause_controller.start()
-        self.executor.pause_controller = self.pause_controller
+        if interactive:
+            self.pause_controller = PauseController()
+            self.pause_controller.start()
+            self.executor.pause_controller = self.pause_controller
 
         print("         ✅ Manual step completed")
 

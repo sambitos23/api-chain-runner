@@ -13,9 +13,19 @@ import yaml
 from api_chain_runner.models import StepResult
 from api_chain_runner.runner import ChainRunner
 from api_chain_runner.ui import server
+from tests.ui_source import flow_js_text
+from tests.tables import rows_as_one_test
 
 
-FLOW_JS = Path(__file__).parents[1] / "api_chain_runner/ui/static/flow.js"
+class _FlowSource:
+    """flow.js plus the shared manual-step overlay, readable like a file."""
+
+    @staticmethod
+    def read_text(encoding="utf-8"):
+        return flow_js_text()
+
+
+FLOW_JS = _FlowSource()
 STYLE_CSS = Path(__file__).parents[1] / "api_chain_runner/ui/static/style.css"
 FLOW_HTML = Path(__file__).parents[1] / "api_chain_runner/ui/templates/flow.html"
 
@@ -67,7 +77,7 @@ def run_dependent_case(tmp_path, monkeypatch, condition, stored):
     return executed, result
 
 
-@pytest.mark.parametrize(
+@rows_as_one_test(
     ("condition", "stored", "should_execute"),
     [
         pytest.param(
@@ -147,7 +157,7 @@ def test_step_update_preserves_unrelated_fields_when_conditions_are_untouched(
     assert actual_unchanged == expected_unchanged
 
 
-@pytest.mark.parametrize(
+@rows_as_one_test(
     "source_fragment",
     [
         "const bodyText = responseDisplayText(r);",

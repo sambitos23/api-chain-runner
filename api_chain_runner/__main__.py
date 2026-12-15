@@ -138,6 +138,28 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="ENV_FILE",
         help="Path to .env file (default: .env in current directory).",
     )
+    cases = parser.add_argument_group("test cases")
+    cases.add_argument(
+        "--cases",
+        metavar="CASES_FILE",
+        help="Cases file for this flow (for example orders.cases.yaml). Without --case / --all-cases / --source "
+             "only the source flow runs.",
+    )
+    cases.add_argument(
+        "--case",
+        action="append",
+        metavar="ID",
+        help="Run this case (repeat or use commas: --case TC-01,TC-02).",
+    )
+    cases.add_argument("--all-cases", action="store_true", help="Run every case in the cases file.")
+    cases.add_argument("--source", action="store_true", help="Also run the unchanged source flow.")
+    cases.add_argument(
+        "--parallel",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Limit how many case runs happen at the same time (default: no limit, all at once; 1 = one after another).",
+    )
     return parser
 
 
@@ -157,6 +179,24 @@ def main(argv: list[str] | None = None) -> None:
 
     if not args.config:
         parser.error("config is required when not using --ui")
+
+    if args.cases:
+        import sys
+
+        from api_chain_runner.cases import load_cases, run_cases
+
+        if args.parallel is not None and args.parallel < 1:
+            parser.error("--parallel must be at least 1")
+        ids = [i.strip() for chunk in (args.case or []) for i in chunk.split(",") if i.strip()]
+        if args.all_cases:
+            ids = [c.id for c in load_cases(args.cases).cases]
+        sys.exit(run_cases(
+            args.config, args.cases, ids,
+            include_source=args.source, parallel=args.parallel,
+            output=args.output, fmt=args.format, env_file=args.env,
+        ))
+    if args.case or args.all_cases or args.source:
+        parser.error("--case, --all-cases and --source need --cases CASES_FILE")
 
     try:
         runner = ChainRunner(args.config, env_file=args.env)

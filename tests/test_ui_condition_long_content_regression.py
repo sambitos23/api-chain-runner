@@ -10,15 +10,19 @@ reports retain the smallest useful list, value, target, and operation state.
 from pathlib import Path
 
 import pytest
+import re
+
 import yaml
 from hypothesis import HealthCheck, given, settings, strategies as st
 
 from api_chain_runner.models import StepResult
 from api_chain_runner.runner import ChainRunner
 from api_chain_runner.ui import server
+from tests.ui_source import flow_js_text
+from tests.tables import rows_as_one_test
 
 ROOT = Path(__file__).parents[1]
-FLOW_JS = (ROOT / "api_chain_runner/ui/static/flow.js").read_text(encoding="utf-8")
+FLOW_JS = flow_js_text()
 STYLE_CSS = (ROOT / "api_chain_runner/ui/static/style.css").read_text(encoding="utf-8")
 FLOW_HTML = (ROOT / "api_chain_runner/ui/templates/flow.html").read_text(encoding="utf-8")
 SERVER_PY = (ROOT / "api_chain_runner/ui/server.py").read_text(encoding="utf-8")
@@ -38,6 +42,10 @@ def _yaml_scalar_round_trips(value):
 _YAML_SAFE_TEXT = st.text(alphabet=_TEXT_ALPHABET, max_size=80).filter(
     _yaml_scalar_round_trips
 )
+# A number wrapped in quotes ('1' or "1") is how a person says "store this as text", so the editor shows a
+# stored text 1 as '1' on purpose. Every other value must come back exactly as it went in.
+_NOT_QUOTED_NUMBER = re.compile(r"""^(['"])-?\d+(\.\d+)?\1$""")
+_RAW_VALUE_FOR_ROUND_TRIP = _YAML_SAFE_TEXT.filter(lambda value: not _NOT_QUOTED_NUMBER.match(value))
 _SAFE_NAME = _YAML_SAFE_TEXT.filter(lambda value: bool(value.strip()))
 _RAW_VALUE = _YAML_SAFE_TEXT
 
@@ -50,7 +58,7 @@ def condition_lists(draw):
                 {
                     "step": _SAFE_NAME,
                     "key_path": _SAFE_NAME.map(lambda value: f"data.{value}"),
-                    "expected_value": _RAW_VALUE,
+                    "expected_value": _RAW_VALUE_FOR_ROUND_TRIP,
                 }
             ),
             max_size=4,
@@ -126,7 +134,7 @@ def test_generated_condition_lists_round_trip_in_order(tmp_path, monkeypatch, co
     ] == conditions, conditions
 
 
-@pytest.mark.parametrize(
+@rows_as_one_test(
     ("payload", "expected_status"),
     [
         ({"condition": {"step": "source", "key_path": "data.x", "expected_value": "1"}}, 400),
@@ -205,7 +213,7 @@ def test_generated_execution_preserves_all_match_skip_semantics(tmp_path, monkey
     assert (executed == ["dependent"]) is should_execute, cases
 
 
-@pytest.mark.parametrize(
+@rows_as_one_test(
     "value",
     ["", " ", "line 1\nline 2", "ユニコード", "x" * 1000, "token-without-breaks" * 80],
 )

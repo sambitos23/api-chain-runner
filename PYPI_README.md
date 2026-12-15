@@ -416,6 +416,67 @@ A manual step can ask for values, such as an OTP, and later steps use them like 
 
 Press `p` to pause between steps, `r` or `Enter` to resume, `Ctrl+C` to abort.
 
+### Test Cases
+
+Run the same flow several times with different payload or query values, and grade each outcome. Put a cases file next to the flow (`orders.yaml` + `orders.cases.yaml`):
+
+```yaml
+setup: [auth, create-lead]        # optional: the first steps of the flow; they run once and are shared by every case
+cases:
+  - id: TC-01
+    title: Genuine upload accepted
+    type: positive
+    step: upload-doc              # the step this case is about (the one that is graded)
+    expect:
+      status: [200]
+      body:
+        - {key_path: status, operator: equals, value: success}
+
+  - id: TC-02
+    title: Other doc type is rejected
+    type: negative
+    step: upload-doc
+    changes:                      # only what differs from the source flow
+      upload-doc:
+        query:   {docType: PAN}
+        payload: {owner.name: Jane, items.0.qty: 3}
+        files:   {file: doc_file/other.xml}
+        headers: {Authorization: "Bearer wrong"}
+    expect:
+      status: [400]
+      body:
+        - {key_path: message, operator: contains, value: invalid}
+```
+
+- **`changes`** edit the steps for that case only, and the flow file is never modified. `query` replaces the value of existing params (every occurrence), `payload` uses dotted paths (`owner.name`, `items.0.qty`; the last key may be new), `files` replaces the file for a field, and `headers` sets or replaces a header. A typo (unknown step, missing query param or payload path) stops with a clear message before anything is sent.
+- **`expect`** checks the final response of `step`: `status` (a code or a list) and `body` checks that use the same operators as `condition` (`equals`, `contains`, `is_null` and so on). Each case ends as `PASS`, `FAIL`, `NOT_RUN` (the step never ran), `ERROR`, or `DONE` (no expectations).
+- **`steps`** (optional) limits a case to those steps after the setup.
+- Every selected case runs the flow on its own after the shared setup, so each one creates its own data (its own `leadId`, for example). A case without `changes` simply runs the flow unchanged. The `setup` steps are the only thing shared. Other keys (`code_ref`, `notes`, `verified`, ...) are kept and ignored.
+- **Shared setup.** `setup` steps run once and every case starts from their responses, so `auth` and `create-lead` are not repeated. Setup must be the first steps of the flow, and a case cannot change a setup step. If setup fails, no case runs.
+- **Parallel.** Selected cases all run at the same time, with no limit. Use the **Parallel** box (or `--parallel N`) to run at most N at once; `1` runs them one after another. Each case has its own response store, so cases never share values. Manual steps stop every case: each one waits for you separately.
+- **Nothing selected runs the source flow**, exactly as before.
+- **An empty cases file is fine.** A file with no content, only comments, `cases:` or `cases: []` simply has no cases yet. Deleting the last case leaves such a file, and you can add cases to it again.
+
+```bash
+api-chain-runner orders.yaml --cases orders.cases.yaml --case TC-01,TC-02   # chosen cases
+api-chain-runner orders.yaml --cases orders.cases.yaml --all-cases --parallel 2
+api-chain-runner orders.yaml --cases orders.cases.yaml --all-cases --source  # plus the unchanged flow
+```
+
+The results CSV gets two leading columns, **`case`** and **`changes`** (for example `upload-doc.query.docType: CURRENT_ADDRESS_PROOF → PAN`), so every row says which case it belongs to and what that case changed (`setup` and `source` label the shared setup and the unchanged flow). Header values are never written out. A second file, `<output>_cases_summary.csv`, has one row per case: result, reason, expected, actual, changes. The command exits with 1 if any case fails, errors or does not run.
+
+**Test cases page.** Open **Test cases** in a flow's sidebar (above Documentation), The page is a table: one row per test case and one column per step. A **Results** panel below it shows every response of the last run.
+- **Add test case** adds a row. Click any cell to open the side panel for that case and step. **Changes** lists the step's query params, payload fields (nested ones as `owner.name`), files and headers with the flow's value greyed out; type a value to send instead, for that case only. One case can change as many steps as you like. Numbers and booleans keep the type of the flow's value.
+- **Check** turns on the check for that step: expected status (`200` or `400, 422`) and body checks that work like a step's Conditions. A case is checked on one step; turning the check on in another cell moves it there. A case with no check still runs and reports **Ran**.
+- **Run only some steps.** Hold Ctrl/Cmd and click cells, or drag a box over several, to pick the steps to run; Ctrl/Cmd + click a step's header picks it for every case. A picked case runs only those steps after the shared setup (the rest show `not in case`), and ticked cases with nothing picked run every step. The picks are for that run only and are never written to the cases file. A note warns when a picked step reads a value from a step that is not picked, or when the case's check is on a step that is not picked. Esc clears the picks.
+- **Value types in checks.** Text, whole numbers, decimals and `true` / `false` all work with every operator. `equals` and `not_equals` match text as written and numbers by value (`200` matches `"200"`, and `1.0` equals `1`); a boolean matches `true`, `True` or `TRUE`, and `false` the same way. `contains`, `starts_with` and `ends_with` search a number as text (`500` contains `5`, and a list of numbers contains `5` when one item is 5). `>` `>=` `<` `<=` compare numbers by value, text that is plainly a number (`"10"`) by value too, and any other text letter by letter, which suits dates like `2024-02-01`. `null` needs `is_null` / `is_not_null`. After a run, a note under each check shows the value its key path returned and its type, and warns only when an operator would not do what it looks like (the same note appears under a step's Conditions on the flow page). In a response, text has quotes and numbers do not. Numbers you type in an Expected Value are saved as numbers (`value: 1`, `value: 1.5`), and anything in quotes is saved as text (`'1'` gives `value: '1'`). Words, `true` and `false` stay text. The runner reads every expected value as text, so this only changes how the YAML looks. An existing text value that looks like a number is shown in quotes so saving it again keeps it as text.
+- Cells show what they change as chips, and the checked cell shows a target and what it expects. Columns of the **Shared setup** steps (set at the top) and manual steps are hatched and cannot be changed.
+- Tick the rows to run (tick one case, then Shift + click another to tick every case between them) and press **Run N cases**. Each ticked case is its own run, so N cases give N separate runs (and N separate leads, orders and so on). Only the **Shared setup** steps run once and are shared, so keep that to things like auth. Unsaved edits are saved first. **Save** (or Ctrl/Cmd + S) writes `<flow>.cases.yaml`; only the cases you touched are rewritten, so comments and keys like `code_ref` stay. A mistake, such as a query param the step does not have, is reported and nothing is written. Deleting a case can be undone until you save.
+- While cases run, every cell shows that step's live result for its case (status code and time, coloured green, orange or red), the case's left edge turns green or red, and the Results panel under the table collects every response. Click a block to jump to that case, or a count (Pass, Fail, ...) to show only those cases.
+- The **Results** panel under the table has the same shape: one row per case (with its Pass or Fail and the reason), one column per step, and in each cell the status code, the time and a one-line preview of the response. Click a cell to read the full response in the side panel, with the verdict for the checked step, and click any value in it to add it as a check. **Wrap text** shows more of each preview and **Responses CSV** downloads every response.
+- A manual step asks for you in a popup that names the case; **Later** leaves it waiting and the table shows **Your turn** in that cell.
+- The top of the **Results** panel has one block per case and outcome filters (Pass, Fail, ...). Its buttons are **Re-run failed** (only the cases that did not pass), **View on chart** (the flow page with that run's cases as tabs on the canvas), **Summary CSV** and **Responses CSV** (both carry the `case` and `changes` columns). Pause, resume and stop apply to every case. The last run comes back if you reload the page.
+
 ### Web UI
 
 API Chain Runner includes a built-in web dashboard for visualizing, editing, and running your chains from the browser.
@@ -438,7 +499,8 @@ This opens a local web server at `http://127.0.0.1:5656` with:
 - **Run from UI** — execute flows live with real-time pass/fail status and color-coded HTTP status codes
 - **Step Responses** — response table with status, duration, and resizable response body preview
 - **Step Editor** — click any step to edit URL, headers, payload directly and save back to the YAML file
-- **Run Selected Steps** — Ctrl/Cmd+click steps to run only those; a popup asks for the payload, query-param and file values, with the keys filled in for you
+- **Test Cases** — run the same flow with different payload / query / file values, several at once, with a shared setup and PASS/FAIL grading; CSVs say which case and change every row belongs to
+- **Run Selected Steps** — Ctrl/Cmd+click steps, or hold Ctrl/Cmd and drag a box over several, to run only those; a popup asks for the payload, query-param and file values, with the keys filled in for you
 - **Retry Failed Steps** — when a stop-on-fail step fails, a Retry button re-runs it and continues the chain with the existing context
 - **Add Step on Hover** — hover any step card to insert a new step right after it (API request or manual step)
 - **Step List in the Sidebar** — every step of the open flow is listed with its method; click one to jump to it and open the request panel
@@ -467,7 +529,7 @@ Hover over a step card and an **Add Step** button appears below it. Clicking it 
 
 #### Run only selected steps
 
-Ctrl/Cmd+click one or more step cards to select them. A numbered badge shows the run order, and the Run button changes to **Run Selected (N)**. Click **Clear selection** or press `Esc` to deselect. A plain click still opens the step drawer.
+Ctrl/Cmd+click one or more step cards to select them, or hold Ctrl/Cmd and drag a box over several cards on the empty canvas. A numbered badge shows the run order, and the Run button changes to **Run Selected (N)**. Click **Clear selection** or press `Esc` to deselect. A plain click still opens the step drawer.
 
 Clicking **Run Selected** opens a popup listing each selected step's **query params** (read from the `?a=b` part of the URL), **payload** keys (nested objects and lists included) and **files**. The keys fill in automatically and each value starts as the one in the YAML. Change only the values you need.
 

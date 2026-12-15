@@ -106,3 +106,13 @@ def test_tour_drawer_anchors_exist():
     for anchor in ("sec-query", "sec-request-data", "sec-print", "sec-condition", "sec-polling"):
         assert f'id="{anchor}"' in js, anchor
         assert f"#{anchor}" in tour, anchor
+
+
+def test_no_font_files_are_bundled():
+    """The package ships no font files; keep it small."""
+    assert not (UI / "static/fonts").exists()
+    css = (UI / "static/style.css").read_text()
+    assert "@font-face" not in css
+    root = UI.parents[1]
+    assert "woff" not in (root / "pyproject.toml").read_text()
+    assert "woff" not in (root / "MANIFEST.in").read_text()

@@ -12,9 +12,11 @@ import pytest
 
 from api_chain_runner.runner import ChainRunner
 from api_chain_runner.ui import server
+from tests.ui_source import flow_js_text
+from tests.tables import rows_as_one_test
 
 ROOT = Path(__file__).resolve().parents[1] / "api_chain_runner/ui"
-FLOW_JS = (ROOT / "static/flow.js").read_text(encoding="utf-8")
+FLOW_JS = flow_js_text()
 
 CHAIN = """
 chain:
@@ -121,7 +123,7 @@ def test_popup_builds_safe_links():
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
-@pytest.mark.parametrize(
+@rows_as_one_test(
     "text, expected",
     [
         ("Go to https://a.example/x now", [("Go to ", None), ("https://a.example/x", "link"), (" now", None)]),

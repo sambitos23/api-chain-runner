@@ -7,6 +7,7 @@ import pytest
 import requests
 
 from api_chain_runner.ui import server
+from tests.tables import rows_as_one_test
 
 ROOT = Path(__file__).resolve().parents[1] / "api_chain_runner/ui"
 FLOW_JS = (ROOT / "static/flow.js").read_text(encoding="utf-8")
@@ -127,7 +128,7 @@ def test_nothing_is_written_to_the_flow_file(client, sent, tmp_path):
     assert (tmp_path / "flow.yaml").read_text(encoding="utf-8") == before
 
 
-@pytest.mark.parametrize(
+@rows_as_one_test(
     "body, status",
     [
         ({"method": "TRACE"}, 400),
@@ -259,7 +260,7 @@ def test_multipart_requests_need_the_custom_header_and_same_origin(client, sent)
     assert sent == []
 
 
-@pytest.mark.parametrize(
+@rows_as_one_test(
     "meta",
     [
         _meta(body_mode="bogus"),

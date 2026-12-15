@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import csv
+import io
 import dataclasses
 import glob
 import json
@@ -17,9 +19,10 @@ from urllib.parse import quote, unquote, urlparse
 from pathlib import Path
 
 import yaml
-from flask import Flask, jsonify, redirect, render_template, request
+from flask import Flask, jsonify, redirect, render_template, request, Response
 
 from api_chain_runner.runner import ChainRunner, _substitute_env_vars
+from api_chain_runner import cases as case_tools
 from api_chain_runner.models import VALID_CONDITION_OPERATORS, ConfigurationError, normalize_manual_inputs
 from api_chain_runner.pause import RunStopped
 
@@ -100,13 +103,16 @@ def _build_flow_tree(flows: list[dict]) -> dict:
     return root
 
 
-def _normalize_conditions(value, *, field_name="condition") -> list[dict[str, str]]:
+def _normalize_conditions(value, *, field_name="condition", store=False) -> list[dict]:
     """Return condition data in the UI's ordered-list representation.
 
     ChainRunner accepts both the legacy single mapping form and the current
-    list form.  The UI always receives and persists a list, with values
-    normalized to strings so the result can be loaded by ChainRunner without
-    changing condition comparison semantics.
+    list form.  The UI always receives and persists a list.  With ``store=False``
+    (what the editor is shown) every ``expected_value`` is editor text: a text
+    value that looks like a number is shown in quotes.  With ``store=True`` (what
+    is written to the YAML) typed text is converted: ``1`` is saved as the number
+    1 and ``'1'`` as the text 1.  ChainRunner reads both as text, so comparison
+    semantics do not change.
     """
     if value is None:
         return []
@@ -136,7 +142,7 @@ def _normalize_conditions(value, *, field_name="condition") -> list[dict[str, st
         normalized_entry = {
             "step": entry["step"],
             "key_path": entry["key_path"],
-            "expected_value": str(entry["expected_value"]),
+            "expected_value": case_tools.typed_value(entry["expected_value"]) if store else case_tools.editor_text(entry["expected_value"]),
         }
         # Keep legacy YAML/UI output unchanged when operator was omitted.
         if "operator" in entry:
@@ -243,6 +249,24 @@ def _checked_manual_inputs(step: dict):
                                    ("default", spec["default"] or None)) if v is not None}
         compact.append({"key": spec["key"], **extra} if extra else spec["key"])
     return compact
+
+
+class _FlowDumper(yaml.Dumper):
+    """Writes the flow file with text in double quotes, as the editor always did, but numbers, true / false and
+    null as plain YAML (``delay: 5``, not ``delay: !!int "5"``), so a number stays a number to anyone reading the file."""
+
+
+def _plain_scalar(represent):
+    def inner(dumper, data):
+        node = represent(dumper, data)
+        node.style = None
+        return node
+    return inner
+
+
+for _type, _represent in ((int, yaml.Dumper.represent_int), (float, yaml.Dumper.represent_float),
+                          (bool, yaml.Dumper.represent_bool), (type(None), yaml.Dumper.represent_none)):
+    _FlowDumper.add_representer(_type, _plain_scalar(_represent))
 
 
 def _format_yaml_for_readability(yaml_str: str) -> str:
@@ -492,6 +516,35 @@ def _abort_run(run_id: str, runner: ChainRunner, filepath: str, idx: int, step_r
                 stale["retryable"] = False
 
 
+def _new_run_state() -> dict:
+    return {
+        "status": "running",
+        "paused": False,
+        "waiting_manual": False,
+        "manual_instruction": "",
+        "manual_step_name": "",
+        "manual_print_ref": [],
+        "manual_seq": 0,
+        "manual_inputs": [],
+        "manual_unresolved": [],
+        "current_step": 0,
+        "results": [],
+        "error": None,
+        "retryable": False,
+        "failed_step_index": None,
+        "live": None,
+    }
+
+
+def _register_run(run_id: str, status: str = "running") -> None:
+    """Create the status record (and manual-step event) for a run before its thread starts."""
+    state = _new_run_state()
+    state["status"] = status
+    with _run_lock:
+        _active_runs[run_id] = state
+        _manual_events[run_id] = threading.Event()
+
+
 def _run_chain_thread_inner(
     run_id: str,
     filepath: str,
@@ -508,25 +561,7 @@ def _run_chain_thread_inner(
     their payload/query values for this run only.
     """
     if runner is None:
-        with _run_lock:
-            _active_runs[run_id] = {
-                "status": "running",
-                "paused": False,
-                "waiting_manual": False,
-                "manual_instruction": "",
-                "manual_step_name": "",
-                "manual_print_ref": [],
-                "manual_seq": 0,
-                "manual_inputs": [],
-                "manual_unresolved": [],
-                "current_step": 0,
-                "results": [],
-                "error": None,
-                "retryable": False,
-                "failed_step_index": None,
-                "live": None,
-            }
-            _manual_events[run_id] = threading.Event()
+        _register_run(run_id)
 
     try:
         if runner is None:
@@ -772,6 +807,479 @@ def _run_chain_thread(
             _cleanup_run_files(run_id)
 
 
+# ── Test cases (batches of runs) ──────────────────────────────────────
+_batches: dict[str, dict] = {}
+_MAX_BATCHES = 20
+_RUN_FINAL = ("completed", "aborted", "stopped", "error")
+
+
+def _mark_not_started(run_id: str, reason: str) -> None:
+    with _run_lock:
+        st = _active_runs.get(run_id)
+        if st is not None and st["status"] in ("queued", "running"):
+            st["status"] = "stopped"
+            st["error"] = reason
+            st["not_started"] = True
+
+
+def _batch_worker(batch: dict, run: dict, gate: threading.Semaphore, setup_store: dict, setup_results: list) -> None:
+    run_id, plan, filepath = run["run_id"], run["plan"], batch["filepath"]
+    gate.acquire()
+    try:
+        if batch["stop_requested"]:
+            _mark_not_started(run_id, "Not started: the test run was stopped")
+            return
+        runner = ChainRunner(filepath)
+        runner.pause_controller.stop()  # pause comes from the UI, not the keyboard
+        steps, notes = list(runner.steps), []
+        if plan.case and plan.case.changes:
+            steps, notes = case_tools.apply_changes(steps, plan.case.changes)
+        runner.steps = steps
+        runner.store._data.update(copy.deepcopy(setup_store))
+        chosen = case_tools.plan_step_indexes(steps, plan)
+        if chosen is not None:
+            runner._selected_indexes = chosen
+        run["changes"] = "; ".join(notes)
+        if batch["paused"]:
+            runner.pause_controller._paused.set()
+        with _run_lock:
+            st = _active_runs[run_id]
+            st["status"] = "running"
+            st["results"] = copy.deepcopy(setup_results)  # the shared setup's results head every run
+        _run_chain_thread(run_id, filepath, batch["setup_count"], runner)
+    except Exception as exc:
+        with _run_lock:
+            st = _active_runs.get(run_id)
+            if st is not None:
+                st["status"] = "error"
+                st["error"] = str(exc)
+    finally:
+        gate.release()
+
+
+def _run_batch(batch: dict) -> None:
+    """Run the shared setup once, then every planned run (up to ``parallel`` at a time)."""
+    filepath, n = batch["filepath"], batch["setup_count"]
+    setup_store: dict = {}
+    setup_results: list = []
+    try:
+        if n:
+            run_id = batch["setup"]["run_id"]
+            runner = ChainRunner(filepath)
+            runner.pause_controller.stop()
+            runner.steps = runner.steps[:n]
+            if batch["paused"]:
+                runner.pause_controller._paused.set()
+            _run_chain_thread(run_id, filepath, 0, runner)
+            with _run_lock:
+                final = _active_runs[run_id]["status"]
+                setup_results = copy.deepcopy(_active_runs[run_id]["results"])
+            if final != "completed":
+                batch["setup_failed"] = True
+                for run in batch["runs"]:
+                    _mark_not_started(run["run_id"], "Not started: the shared setup did not finish")
+                return
+            setup_store = copy.deepcopy(runner.store._data)
+        gate = threading.Semaphore(batch["parallel"])
+        workers = [
+            threading.Thread(target=_batch_worker, args=(batch, run, gate, setup_store, setup_results), daemon=True)
+            for run in batch["runs"]
+        ]
+        for w in workers:
+            w.start()
+        for w in workers:
+            w.join()
+    except Exception as exc:
+        batch["error"] = str(exc)
+        for run in batch["runs"]:
+            _mark_not_started(run["run_id"], f"Not started: {exc}")
+    finally:
+        batch["done"] = True
+
+
+def _flow_and_suite(flow_path: str):
+    """Load a flow's steps and its validated cases file. Raises ConfigurationError with a readable message."""
+    abs_path = os.path.join(_flow_dir, flow_path)
+    cases_path = case_tools.find_cases_file(abs_path)
+    if not cases_path:
+        raise ConfigurationError("This flow has no cases file.")
+    steps = ChainRunner(abs_path).steps
+    suite = case_tools.load_cases(cases_path)
+    case_tools.validate_against_steps(suite, steps)
+    return abs_path, suite, steps
+
+
+def _cases_info(flow_path: str) -> dict:
+    """Everything the cases panel and editor need about a flow's cases file."""
+    abs_path = os.path.join(_flow_dir, flow_path)
+    cases_path = case_tools.find_cases_file(abs_path)
+    if not cases_path:
+        return {"exists": False, "file": os.path.basename(case_tools.default_cases_path(abs_path)),
+                "setup": [], "cases": [], "raw": []}
+    with open(cases_path, "r", encoding="utf-8") as fh:
+        raw = case_tools.raw_cases(fh.read())
+    try:
+        _, suite, steps = _flow_and_suite(flow_path)
+    except ConfigurationError as exc:
+        return {"exists": True, "file": os.path.basename(cases_path), "error": str(exc), "setup": [], "cases": [], "raw": raw}
+    return {
+        "exists": True,
+        "file": os.path.basename(cases_path),
+        "setup": suite.setup,
+        "raw": raw,
+        "cases": [{
+            "id": c.id, "title": c.title, "type": c.type, "step": c.step or "",
+            "own_run": c.needs_own_run, "has_expect": c.has_expect,
+            "expected": case_tools.expected_text(c),
+            "changes": case_tools.describe_changes(steps, c),
+            "steps": c.steps,
+        } for c in suite.cases],
+    }
+
+
+@app.route("/api/flow/<path:flow_path>/cases")
+def api_flow_cases(flow_path):
+    if not os.path.isfile(os.path.join(_flow_dir, flow_path)):
+        return jsonify({"error": "not found"}), 404
+    return jsonify(_cases_info(flow_path))
+
+
+@app.route("/api/flow/<path:flow_path>/cases/save", methods=["POST"])
+def api_flow_cases_save(flow_path):
+    """Create / change / delete test cases and write them to the flow's cases file.
+
+    Body: ``{"upsert": [case, ...], "delete": [id, ...], "setup": [step, ...]}`` (all optional). A case without
+    an ``id`` gets the next ``TC-nn``. Only the touched cases are rewritten; comments elsewhere survive.
+    """
+    abs_path = os.path.join(_flow_dir, flow_path)
+    if not os.path.isfile(abs_path):
+        return jsonify({"error": "not found"}), 404
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "JSON body required"}), 400
+    upserts, deletes, setup = data.get("upsert") or [], data.get("delete") or [], data.get("setup")
+    if (not isinstance(upserts, list) or not all(isinstance(u, dict) for u in upserts)
+            or not isinstance(deletes, list) or not all(isinstance(d, str) for d in deletes)
+            or (setup is not None and not isinstance(setup, list))):
+        return jsonify({"error": "upsert must be a list of cases, delete a list of ids, setup a list of step names"}), 400
+    if not upserts and not deletes and setup is None:
+        return jsonify({"error": "nothing to save"}), 400
+
+    cases_path = case_tools.find_cases_file(abs_path) or case_tools.default_cases_path(abs_path)
+    text = ""
+    if os.path.isfile(cases_path):
+        with open(cases_path, "r", encoding="utf-8") as fh:
+            text = fh.read()
+    try:
+        steps = ChainRunner(abs_path).steps
+        new_text, ids = case_tools.edit_cases_text(text, upserts, deletes, setup)
+        suite = case_tools.load_cases_text(new_text, cases_path)
+        case_tools.validate_against_steps(suite, steps)
+    except ConfigurationError as exc:
+        return jsonify({"error": str(exc)}), 400
+    try:
+        fd, tmp_path = tempfile.mkstemp(prefix=".cases.", dir=os.path.dirname(cases_path) or ".")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(new_text)
+        if os.path.isfile(cases_path):
+            os.chmod(tmp_path, os.stat(cases_path).st_mode & 0o777)
+        else:
+            os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, cases_path)
+    except OSError as exc:
+        return jsonify({"error": f"could not write {cases_path}: {exc}"}), 500
+    return jsonify({**_cases_info(flow_path), "saved_ids": ids})
+
+
+@app.route("/api/cases/run", methods=["POST"])
+def api_cases_run():
+    """Start a batch: the shared setup once, then the source flow and/or the selected cases."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data.get("flow_path"):
+        return jsonify({"error": "flow_path required"}), 400
+    case_ids = data.get("case_ids") or []
+    parallel = data.get("parallel")  # blank = no limit: every run starts at once
+    if not isinstance(case_ids, list) or not all(isinstance(i, str) for i in case_ids):
+        return jsonify({"error": "case_ids must be a list of case ids"}), 400
+    if parallel is not None and (not isinstance(parallel, int) or isinstance(parallel, bool) or parallel < 1):
+        return jsonify({"error": "parallel must be a whole number of 1 or more, or empty for no limit"}), 400
+    flow_path = data["flow_path"]
+    if not os.path.isfile(os.path.join(_flow_dir, flow_path)):
+        return jsonify({"error": "flow not found"}), 404
+    case_steps = data.get("case_steps")  # {case id: [step names]}: run only these steps of that case this time
+    if case_steps is not None and (not isinstance(case_steps, dict) or not all(
+            isinstance(k, str) and isinstance(v, list) and v and all(isinstance(n, str) for n in v) for k, v in case_steps.items())):
+        return jsonify({"error": "case_steps must map a case id to a non-empty list of step names"}), 400
+    try:
+        abs_path, suite, steps = _flow_and_suite(flow_path)
+        after_setup = [s.name for s in steps[len(suite.setup):]]
+        for cid, names in (case_steps or {}).items():
+            if cid not in case_ids:
+                raise ConfigurationError(f"case_steps names '{cid}', which is not one of the cases being run.")
+            bad = [n for n in names if n not in after_setup]
+            if bad:
+                raise ConfigurationError(
+                    f"case_steps for '{cid}': {bad} are not steps of this flow after the shared setup "
+                    "(setup steps run once for everyone and cannot be picked)."
+                )
+        plans = case_tools.plan_runs(suite, case_ids, bool(data.get("include_source")), case_steps)
+        for p in plans:
+            if p.only is not None and not case_tools.plan_step_indexes(steps, p):
+                raise ConfigurationError(f"'{p.label}' only runs {p.case.steps}, so none of the picked steps would run.")
+    except ConfigurationError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    import uuid
+    batch_id = uuid.uuid4().hex[:8]
+    n = len(suite.setup)
+    batch = {
+        "id": batch_id, "flow_path": flow_path, "filepath": abs_path, "suite": suite, "parallel": parallel or len(plans),
+        "setup_count": n, "total_steps": len(steps), "paused": False, "stop_requested": False,
+        "setup_failed": False, "done": False, "error": None,
+        "case_to_run": {cid: p.label for p in plans for cid in p.case_ids},
+        "case_order": [c.id for c in suite.cases if any(c.id in p.case_ids for p in plans)],
+        "setup": {"run_id": f"{batch_id}-setup"} if n else None,
+        "runs": [{"label": p.label, "run_id": f"{batch_id}-{i}", "plan": p, "changes": ""} for i, p in enumerate(plans)],
+    }
+    if n:
+        _register_run(batch["setup"]["run_id"])
+    for run in batch["runs"]:
+        _register_run(run["run_id"], status="queued")
+    with _run_lock:
+        _batches[batch_id] = batch
+        while len(_batches) > _MAX_BATCHES:
+            old = _batches.pop(next(iter(_batches)))
+            for rid in [r["run_id"] for r in old["runs"]] + ([old["setup"]["run_id"]] if old["setup"] else []):
+                _active_runs.pop(rid, None)
+                _retry_contexts.pop(rid, None)
+                _cleanup_run_files(rid)
+    threading.Thread(target=_run_batch, args=(batch,), daemon=True).start()
+    return jsonify({"batch_id": batch_id})
+
+
+def _compact_step(result: dict) -> dict:
+    return {
+        "name": result.get("step_name", ""), "code": result.get("status_code"), "ok": bool(result.get("success")),
+        "ms": result.get("duration_ms"), "skipped": bool(result.get("skipped")), "manual": bool(result.get("manual")),
+        "stopped": bool(result.get("stopped")), "not_selected": bool(result.get("not_selected")),
+        "error": str(result.get("error") or "")[:300],
+    }
+
+
+def _batch_run_entry(batch: dict, label: str, run_id: str, case_ids: list, changes: str) -> dict:
+    with _run_lock:
+        st = copy.copy(_active_runs.get(run_id) or {})
+    waiting = bool(st.get("waiting_manual"))
+    return {
+        "label": label, "run_id": run_id, "status": st.get("status", "queued"), "case_ids": case_ids, "changes": changes,
+        "steps_done": len(st.get("results", [])), "total_steps": batch["total_steps"],
+        "error": st.get("error"), "retryable": bool(st.get("retryable")), "paused": bool(st.get("paused")),
+        "waiting_manual": waiting,
+        "current_step": st.get("current_step"),
+        # One compact entry per step result (no bodies), so a page can draw every case's progress from one poll.
+        "steps": [_compact_step(r) for r in st.get("results", [])],
+        "manual": {
+            "manual_seq": st.get("manual_seq", 0), "manual_step_name": st.get("manual_step_name", ""),
+            "manual_instruction": st.get("manual_instruction", ""), "manual_unresolved": st.get("manual_unresolved", []),
+            "manual_print_ref": st.get("manual_print_ref", {}), "manual_inputs": st.get("manual_inputs", []),
+        } if waiting else None,
+    }
+
+
+def _batch_grades(batch: dict, runs: list[dict]) -> list[dict]:
+    by_label = {r["label"]: r for r in runs}
+    out = []
+    for cid in batch["case_order"]:
+        case = batch["suite"].case(cid)
+        run = by_label[batch["case_to_run"][cid]]
+        base = {"id": case.id, "title": case.title, "type": case.type, "step": case.step or "",
+                "run": run["label"], "changes": run["changes"], "expected": case_tools.expected_text(case)}
+        if run["status"] in ("queued", "running"):
+            out.append({**base, "outcome": "PENDING", "reason": "", "actual": ""})
+            continue
+        with _run_lock:
+            st = copy.copy(_active_runs.get(run["run_id"]) or {})
+            results = list(st.get("results", []))
+        if st.get("not_started"):
+            grade = case_tools.grade_case(case, None, not_started=st.get("error") or "not started")
+        elif run["status"] == "error":
+            grade = case_tools.grade_case(case, None, run_error=st.get("error") or "the run failed")
+        else:
+            result = next((r for r in results if r.get("step_name") == case.step), None)
+            if run["status"] == "stopped" and (result is None or result.get("stopped") or result.get("skipped")):
+                grade = case_tools.grade_case(case, None, not_started=st.get("error") or "stopped by the user")
+            else:
+                grade = case_tools.grade_case(case, result)
+        out.append({**base, "outcome": grade.outcome, "reason": grade.reason, "actual": grade.actual,
+                    "expected": grade.expected or base["expected"]})
+    return out
+
+
+def _batch_view(batch: dict) -> dict:
+    setup = None
+    if batch["setup"]:
+        setup = _batch_run_entry(batch, case_tools.SETUP, batch["setup"]["run_id"], [], "")
+    runs = [_batch_run_entry(batch, r["label"], r["run_id"], r["plan"].case_ids, r["changes"]) for r in batch["runs"]]
+    everything = ([setup] if setup else []) + runs
+    if batch["setup_failed"]:
+        status = "setup_failed"
+    elif setup and setup["status"] == "running":
+        status = "setup"
+    elif any(r["status"] in ("queued", "running") for r in everything):
+        status = "running"
+    else:
+        status = "finished" if batch["done"] else "running"
+    grades = _batch_grades(batch, runs)
+    counts: dict = {}
+    for g in grades:
+        counts[g["outcome"].lower()] = counts.get(g["outcome"].lower(), 0) + 1
+    return {
+        "batch_id": batch["id"], "flow_path": batch["flow_path"], "status": status,
+        "active": status in ("setup", "running"), "parallel": batch["parallel"], "paused": batch["paused"],
+        "stop_requested": batch["stop_requested"], "setup": setup, "runs": runs, "cases": grades, "summary": counts,
+        "error": batch["error"],
+    }
+
+
+def _get_batch(batch_id: str):
+    with _run_lock:
+        return _batches.get(batch_id)
+
+
+@app.route("/api/cases/<batch_id>")
+def api_cases_status(batch_id):
+    batch = _get_batch(batch_id)
+    if not batch:
+        return jsonify({"error": "batch not found"}), 404
+    return jsonify(_batch_view(batch))
+
+
+def _batch_run_ids(batch: dict) -> list[str]:
+    return ([batch["setup"]["run_id"]] if batch["setup"] else []) + [r["run_id"] for r in batch["runs"]]
+
+
+@app.route("/api/cases/<batch_id>/pause", methods=["POST"])
+def api_cases_pause(batch_id):
+    batch = _get_batch(batch_id)
+    if not batch:
+        return jsonify({"error": "batch not found"}), 404
+    batch["paused"] = True
+    with _run_lock:
+        for rid in _batch_run_ids(batch):
+            if rid in _active_runners:
+                _active_runners[rid].pause_controller._paused.set()
+    return jsonify({"success": True, "paused": True})
+
+
+@app.route("/api/cases/<batch_id>/resume", methods=["POST"])
+def api_cases_resume(batch_id):
+    batch = _get_batch(batch_id)
+    if not batch:
+        return jsonify({"error": "batch not found"}), 404
+    batch["paused"] = False
+    with _run_lock:
+        for rid in _batch_run_ids(batch):
+            if rid in _active_runners:
+                _active_runners[rid].pause_controller._paused.clear()
+    return jsonify({"success": True, "paused": False})
+
+
+@app.route("/api/cases/<batch_id>/stop", methods=["POST"])
+def api_cases_stop(batch_id):
+    """End every run in the batch. Runs that have not started yet are not started."""
+    batch = _get_batch(batch_id)
+    if not batch:
+        return jsonify({"error": "batch not found"}), 404
+    batch["stop_requested"] = True
+    with _run_lock:
+        targets = [(rid, _active_runners.get(rid), _manual_events.get(rid)) for rid in _batch_run_ids(batch)]
+    for rid, runner, evt in targets:
+        if runner is not None:
+            runner.pause_controller.request_stop()
+            if evt:
+                evt.set()
+        else:
+            _mark_not_started(rid, "Not started: the test run was stopped")
+    return jsonify({"success": True, "stopping": True})
+
+
+def _response_text(result: dict) -> str:
+    if result.get("response_body"):
+        return result["response_body"]
+    if result.get("error"):
+        return result["error"]
+    return "Manual step" if result.get("manual") else "Skipped" if result.get("skipped") else "—"
+
+
+def _csv_response(rows: list[list], header: list[str], filename: str) -> Response:
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(header)
+    writer.writerows(rows)
+    return Response(buf.getvalue(), mimetype="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+def _body_preview(result: dict, limit: int = 180) -> str:
+    """One compact line of a step's response body, for the results grid (the full body is fetched on click)."""
+    body = result.get("response_body")
+    if not body:
+        return ""
+    text = body if isinstance(body, str) else json.dumps(body, default=str)
+    try:
+        text = json.dumps(json.loads(text), ensure_ascii=False, separators=(", ", ": "))
+    except ValueError:
+        text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+@app.route("/api/cases/<batch_id>/responses")
+def api_cases_responses(batch_id):
+    """A short preview of every step's response for every run of a batch: ``{run_id: [preview, ...]}``."""
+    batch = _get_batch(batch_id)
+    if not batch:
+        return jsonify({"error": "batch not found"}), 404
+    with _run_lock:
+        previews = {rid: [_body_preview(r) for r in list(_active_runs.get(rid, {}).get("results", []))]
+                    for rid in _batch_run_ids(batch)}
+    return jsonify({"previews": previews})
+
+
+@app.route("/api/cases/<batch_id>/results.csv")
+def api_cases_results_csv(batch_id):
+    """Every step result of every run, each row saying which case it belongs to and what that case changed."""
+    batch = _get_batch(batch_id)
+    if not batch:
+        return jsonify({"error": "batch not found"}), 404
+    n = batch["setup_count"]
+    rows: list[list] = []
+
+    def add(label: str, changes: str, results: list[dict]) -> None:
+        for r in results:
+            code = r.get("status_code") or 0
+            status = code if code > 0 else ("MANUAL" if r.get("manual") else "SKIP" if r.get("skipped") else "ERR")
+            rows.append([label, changes, r.get("step_name", ""), status, r.get("executed_at", ""),
+                         r.get("duration_ms", ""), _response_text(r)])
+
+    with _run_lock:
+        if batch["setup"]:
+            add(case_tools.SETUP, "", list(_active_runs.get(batch["setup"]["run_id"], {}).get("results", [])))
+        for run in batch["runs"]:
+            add(run["label"], run["changes"], list(_active_runs.get(run["run_id"], {}).get("results", []))[n:])
+    return _csv_response(rows, case_tools.STEP_RESULT_COLUMNS, f"{Path(batch['flow_path']).stem}_cases_results.csv")
+
+
+@app.route("/api/cases/<batch_id>/summary.csv")
+def api_cases_summary_csv(batch_id):
+    batch = _get_batch(batch_id)
+    if not batch:
+        return jsonify({"error": "batch not found"}), 404
+    view = _batch_view(batch)
+    rows = [[g["id"], g["title"], g["type"], g["step"], g["outcome"], g["reason"], g["expected"], g["actual"],
+             g["changes"], g["run"]] for g in view["cases"]]
+    return _csv_response(rows, case_tools.SUMMARY_COLUMNS, f"{Path(batch['flow_path']).stem}_cases_summary.csv")
+
+
 # ── Routes ────────────────────────────────────────────────────────────
 
 @app.route("/")
@@ -800,6 +1308,16 @@ def flow_view(flow_path):
         return "Flow not found", 404
     chain_data = _parse_chain(abs_path)
     return render_template("flow.html", chain=chain_data, flow_path=flow_path)
+
+
+@app.route("/flow/<path:flow_path>/cases")
+def flow_cases_view(flow_path):
+    """The test-cases page: one row per case, one column per step."""
+    abs_path = os.path.join(_flow_dir, flow_path)
+    if not os.path.isfile(abs_path):
+        return "Flow not found", 404
+    chain_data = _parse_chain(abs_path)
+    return render_template("cases.html", chain=chain_data, flow_path=flow_path)
 
 
 @app.route("/flow/<path:flow_path>/editor")
@@ -886,7 +1404,7 @@ def api_step_update(flow_path, step_index):
             if not isinstance(submitted_condition, list):
                 return jsonify({"error": "'condition' must be a list of mappings"}), 400
             try:
-                normalized_condition = _normalize_conditions(submitted_condition)
+                normalized_condition = _normalize_conditions(submitted_condition, store=True)
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
 
@@ -926,6 +1444,7 @@ def api_step_update(flow_path, step_index):
             allow_unicode=True,
             sort_keys=False,
             default_style='"',
+            Dumper=_FlowDumper,
         )
         formatted = _format_yaml_for_readability(dumped)
         with open(abs_path, "w", encoding="utf-8") as f:
@@ -961,6 +1480,7 @@ def api_step_delete(flow_path, step_index):
             allow_unicode=True,
             sort_keys=False,
             default_style='"',
+            Dumper=_FlowDumper,
         )
         with open(abs_path, "w", encoding="utf-8") as f:
             f.write(_format_yaml_for_readability(dumped))
@@ -1017,6 +1537,7 @@ def api_step_add(flow_path):
             allow_unicode=True,
             sort_keys=False,
             default_style='"',
+            Dumper=_FlowDumper,
         )
         with open(abs_path, "w", encoding="utf-8") as f:
             f.write(_format_yaml_for_readability(dumped))
