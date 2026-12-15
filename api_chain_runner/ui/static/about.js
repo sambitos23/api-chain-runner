@@ -68,9 +68,9 @@
             { sel: "#edit-toggle-btn", title: "Edit YAML",
               text: "Switches the chart to a code editor for the whole YAML file. Save writes it back to disk, and Cancel returns to the chart without saving." },
             { sel: "#run-btn", title: "Run Chain",
-              text: "Runs the flow from the first step. Each step lights up green, orange or red as it finishes. If you Ctrl/Cmd+click some steps first, this button runs only those." },
+              text: "Runs the flow from the first step. Each step lights up green, orange or red as it finishes. If you select some steps first, this button runs only those." },
             { sel: ".info-chip-hint", title: "Run only some steps",
-              text: "Ctrl/Cmd+click step cards to select them. A popup then asks for the payload, query and file values for those steps. Esc or Clear selection removes the selection." },
+              text: "Ctrl/Cmd+click step cards, or hold Ctrl/Cmd and drag a box over several of them, to select them. Run Chain then becomes Run Selected, and a popup asks for the payload, query and file values for those steps. Esc or Clear selection removes the selection." },
             { sel: "#pause-btn", fallback: "center", title: "Pause, Resume and Stop",
               text: "These appear while a run is going. Pause holds the run before the next step, Resume continues it, and Stop ends it where it is and shows a report of everything that ran." },
             { sel: ".step-box", title: "Step cards",
@@ -109,8 +109,33 @@
               text: "Shows the status, time, size, highlighted JSON body and headers of the reply. Wrap toggles long lines and Copy copies the body." },
             { sel: "#response-panel", fallback: "center", title: "Step responses",
               text: "After a run, this table lists each step's status code, time and response. Use the download button to save the results as a CSV file." },
+            { sel: ".sidebar a[href$='/cases']", title: "Test cases",
+              text: "Opens the Test cases page: a table with one row per test case and one column per step, where you change what each step sends, set what the response should be, and run many cases at once." },
             { sel: ".sidebar a[href$='/docs']", title: "Documentation",
               text: "Opens the documentation page for this flow: description, tags, notes, authors and a change log." },
+        ].concat(COMMON_TAIL),
+
+        cases: [
+            { sel: "#tc-table thead", fallback: "center", title: "One row per case, one column per step",
+              text: "Each row is a test case and each column is a step of this flow. Click a cell to change what that step sends for that case only. One case can change several steps." },
+            { sel: ".tc-cell-btn", fallback: "center", title: "Cells",
+              text: "A cell shows what the case changes in that step. The target marks the step the case is checked on. After a run, the cell shows that step's status code and time, and clicking it shows the response." },
+            { sel: "#tc-all", fallback: "center", title: "Tick cases to run",
+              text: "Tick the cases you want to run, or the header box for all of them. Shift + click ticks a range." },
+            { sel: ".tc-cell-btn", fallback: "center", title: "Run only some steps",
+              text: "Hold Ctrl/Cmd and click cells, or drag a box over many of them, to pick steps. Click a step's header with Ctrl/Cmd to pick it for every case. The picked cases then run only those steps (after the shared setup) and the rest show \"not in case\". Nothing is saved to the file, and Esc clears the picks." },
+            { sel: "#tc-setup", title: "Shared setup",
+              text: "Leading steps such as auth that run once and are shared. Every case starts from their responses, so keep it to things like tokens: a step that creates data, such as a lead, belongs outside it so each case makes its own." },
+            { sel: "#tc-parallel", title: "Parallel",
+              text: "How many cases run at the same time. Leave it empty to start them all at once, or type 1 to run them one after another." },
+            { sel: "#tc-add", title: "Add test case",
+              text: "Adds a row. Give it a title, then click its cells to set the changes and the check." },
+            { sel: "#tc-save", title: "Save",
+              text: "Writes the cases to the flow's .cases.yaml file. Ctrl/Cmd + S does the same, and Run saves first." },
+            { sel: "#tc-run", title: "Run",
+              text: "Runs the ticked cases. Cells fill in live, and every response appears in the Results panel under the table." },
+            { sel: "#tc-results", title: "Results",
+              text: "Every response of the last run: one row per case with its Pass or Fail, one column per step, and each cell shows the status, the time and a preview of the body. At the top are one block per case, outcome filters, Re-run failed, View on chart and the CSV downloads. Click a cell to read the full response and to turn a value into a check." },
         ].concat(COMMON_TAIL),
 
         docs: [
@@ -131,6 +156,7 @@
     };
 
     function pageKey() {
+        if (document.getElementById("tc-table")) return "cases";
         if (document.getElementById("flow-canvas")) return "flow";
         if (document.getElementById("doc-view")) return "docs";
         if (document.getElementById("editor-save")) return "editor";

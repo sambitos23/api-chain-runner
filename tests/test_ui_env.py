@@ -9,6 +9,7 @@ import pytest
 
 from api_chain_runner.__main__ import _load_env_file
 from api_chain_runner.ui import server
+from tests.tables import rows_as_one_test
 
 ROOT = Path(__file__).resolve().parents[1] / "api_chain_runner/ui"
 H = {"X-ACR-Request": "1"}
@@ -72,7 +73,7 @@ def test_removed_variables_leave_the_file_and_the_process(env_client):
     os.environ.pop("ACR_A", None)
 
 
-@pytest.mark.parametrize("value", ["plain", "has space", 'say "hi"', "it's", "both ' and \"", "a=b=c", "", "#not-a-comment", "trailing  "])
+@rows_as_one_test("value", ["plain", "has space", 'say "hi"', "it's", "both ' and \"", "a=b=c", "", "#not-a-comment", "trailing  "])
 def test_values_round_trip_through_the_real_loader(env_client, value):
     client, env_file, _ = env_client
     assert _save(client, [{"key": "ACR_Q", "value": value}]).status_code == 200
@@ -90,7 +91,7 @@ def test_new_file_is_created_owner_only(env_client):
     os.environ.pop("ACR_A", None)
 
 
-@pytest.mark.parametrize(
+@rows_as_one_test(
     "entries",
     [
         [{"key": "1BAD", "value": "x"}],

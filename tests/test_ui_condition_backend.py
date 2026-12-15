@@ -45,7 +45,8 @@ def test_parse_normalizes_absent_legacy_single_and_multi_forms(tmp_path):
     assert parsed_single["has_condition"] is True
 
     multiple = write_flow(tmp_path, CONDITIONS)
-    assert server._parse_chain(str(multiple))["steps"][0]["condition"] == CONDITIONS
+    # A stored text that looks like a number ("2") is shown in quotes, so saving it again keeps it as text.
+    assert server._parse_chain(str(multiple))["steps"][0]["condition"] == [CONDITIONS[0], {**CONDITIONS[1], "expected_value": "'2'"}]
 
 
 def test_update_edits_and_reorders_conditions_with_loader_compatible_values(tmp_path, monkeypatch):
@@ -57,9 +58,10 @@ def test_update_edits_and_reorders_conditions_with_loader_compatible_values(tmp_
     response = update(client, {"condition": edited})
 
     assert response.status_code == 200
+    # Typed numbers are stored as numbers; the runner still reads every expected value as text.
     assert yaml.safe_load(flow.read_text(encoding="utf-8"))["chain"][0]["condition"] == [
-        CONDITIONS[1],
-        {"step": "source-c", "key_path": "ok", "expected_value": "200"},
+        {**CONDITIONS[1], "expected_value": 2},
+        {"step": "source-c", "key_path": "ok", "expected_value": 200},
     ]
     loaded = ChainRunner(str(flow)).steps[0].condition
     assert [(c.step, c.key_path, c.operator, c.expected_value) for c in loaded] == [

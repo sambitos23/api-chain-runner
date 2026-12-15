@@ -25,7 +25,7 @@ class _Handler(BaseHTTPRequestHandler):
 @pytest.fixture()
 def api(tmp_path, monkeypatch):
     httpd = HTTPServer(("127.0.0.1", 0), _Handler)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     base = f"http://127.0.0.1:{httpd.server_port}"
     (tmp_path / "poll.yaml").write_text(
         "chain:\n"
@@ -114,7 +114,7 @@ class _StatusHandler(BaseHTTPRequestHandler):
 def test_retry_returns_fresh_print_keys_not_the_failed_attempts(tmp_path, monkeypatch):
     _StatusHandler.approved = False
     httpd = HTTPServer(("127.0.0.1", 0), _StatusHandler)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     (tmp_path / "retry.yaml").write_text(
         "chain:\n"
         "- name: final\n"

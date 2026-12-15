@@ -29,10 +29,13 @@
     const responseDownloadCsv = document.getElementById("response-download-csv");
 
     const steps = CHAIN_DATA.steps;
+    // The manual-step card and the value viewer are shared with the Test cases page (static/manual_overlay.js).
+    const { attachFloatingTooltip, renderBoundedValue, splitLinks, hideManualOverlay } = window.ACRManual;
+    const showManualOverlay = (runId, data) => window.ACRManual.showManualOverlay(runId, data, { onStop: stopRun });
     const stepBoxes = [];
     let currentStepIndex = -1;
     let isCreatingStep = false;
-    const selectedSteps = new Set(); // step indexes chosen with Ctrl/Cmd+click
+    const selectedSteps = new Set(); // step indexes chosen with Ctrl/Cmd+click or Ctrl/Cmd+drag
     let insertPosition = null; // index a new step will be inserted at; null appends
     let currentResponseResults = [];
 
@@ -809,11 +812,77 @@
                 badge.remove();
             }
         });
-        runBtnLabel.textContent = order.length ? `Run Selected (${order.length})` : "Run Chain";
+        updateRunLabel();
         clearSelectionBtn.classList.toggle("hidden", order.length === 0);
     }
 
     clearSelectionBtn.addEventListener("click", clearSelection);
+
+    // Hold Ctrl/Cmd and drag a box over the empty canvas to add every step it touches
+    // to the selection (a trackpad-friendly alternative to Ctrl/Cmd+click on each card).
+    (function setupMarquee() {
+        const wrap = document.querySelector(".flow-canvas-wrapper");
+        if (!wrap) return;
+        const SKIP = ".step-box, button, a, input, select, textarea, .side-connector, .eval-side-connector, .retry-side-connector, .insert-step-btn";
+        let start = null, box = null, base = null, active = false;
+        const hits = (r) => {
+            const out = new Set();
+            stepBoxes.forEach((b, i) => {
+                const s = b.getBoundingClientRect();
+                if (s.right > r.left && s.left < r.right && s.bottom > r.top && s.top < r.bottom) out.add(i);
+            });
+            return out;
+        };
+        const rectOf = (e) => ({
+            left: Math.min(start.x, e.clientX), top: Math.min(start.y, e.clientY),
+            right: Math.max(start.x, e.clientX), bottom: Math.max(start.y, e.clientY),
+        });
+        const noSelect = (e) => e.preventDefault();
+        function finish() {
+            if (!start) return;
+            document.removeEventListener("selectstart", noSelect);
+            window.removeEventListener("pointermove", move);
+            window.removeEventListener("pointerup", finish);
+            window.removeEventListener("pointercancel", finish);
+            if (box) box.remove();
+            start = box = base = null; active = false;
+        }
+        function move(e) {
+            if (!start) return;
+            if (!active) {
+                if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < 5) return;
+                active = true;
+                box = document.createElement("div");
+                box.className = "select-marquee";
+                document.body.appendChild(box);
+                document.addEventListener("selectstart", noSelect);
+            }
+            const r = rectOf(e);
+            box.style.left = r.left + "px"; box.style.top = r.top + "px";
+            box.style.width = (r.right - r.left) + "px"; box.style.height = (r.bottom - r.top) + "px";
+            const next = new Set(base);
+            hits(r).forEach(i => next.add(i));
+            selectedSteps.clear();
+            next.forEach(i => selectedSteps.add(i));
+            refreshSelectionUI();
+            const sel = window.getSelection && window.getSelection();
+            if (sel && sel.removeAllRanges) sel.removeAllRanges();
+        }
+        // macOS reports Ctrl+press as a right click; keep its menu from interrupting the drag.
+        wrap.addEventListener("contextmenu", (e) => {
+            if (e.ctrlKey && !e.target.closest(SKIP)) e.preventDefault();
+        });
+        wrap.addEventListener("pointerdown", (e) => {
+            if (e.button !== 0 || !(e.ctrlKey || e.metaKey) || e.target.closest(SKIP)) return;
+            // Ignore presses on the wrapper's scrollbars.
+            if (e.offsetX > wrap.clientWidth || e.offsetY > wrap.clientHeight) return;
+            start = { x: e.clientX, y: e.clientY };
+            base = new Set(selectedSteps);
+            window.addEventListener("pointermove", move);
+            window.addEventListener("pointerup", finish);
+            window.addEventListener("pointercancel", finish);
+        });
+    })();
     window.addEventListener("keydown", (e) => {
         if (e.key !== "Escape") return;
         if (!requestModal.classList.contains("hidden")) closeRequestPanel();
@@ -1335,13 +1404,35 @@
             </select>
             <label class="poll-label">Expected Value</label>
             <input class="detail-editable-input condition-input" data-condition="expected_value" value="${esc(String(item.expected_value ?? ""))}" placeholder="e.g. SUCCESS" spellcheck="false">
+            <div class="type-hint is-muted condition-type-hint"></div>
             <button type="button" class="btn-icon-only condition-remove" title="Remove condition" aria-label="Remove condition">×</button>
         </div>`;
     }
 
+    // Under each condition: the value its key path returned in the last run, its type, and what the operator will do with it.
+    function paintConditionHint(entry) {
+        const hint = entry.querySelector(".condition-type-hint");
+        if (!hint || !window.ACRTypes) return;
+        const get = (name) => (entry.querySelector(`[data-condition="${name}"]`) || { value: "" }).value.trim();
+        const stepName = get("step"), keyPath = get("key_path");
+        hint.className = "type-hint is-muted condition-type-hint";
+        if (!stepName || !keyPath) { hint.textContent = "Pick the source step and key path to see the value's type after a run."; return; }
+        const last = [...currentResponseResults].reverse().find(r => r.step_name === stepName);
+        const body = last ? window.ACRTypes.bodyOf(last) : null;
+        if (!body) { hint.textContent = `Run the flow once and the type of this value in ${stepName} shows here.`; return; }
+        const op = get("operator") || "equals", wanted = get("expected_value");
+        hint.className = "type-hint condition-type-hint" + (window.ACRTypes.describe(body, keyPath, op, wanted).warn ? " has-warn" : "");
+        hint.innerHTML = window.ACRTypes.html(body, keyPath, op, wanted);
+    }
+    function paintConditionHints() { detailBody.querySelectorAll(".condition-entry").forEach(paintConditionHint); }
+
     function wireConditionFields() {
+        paintConditionHints();
         if (detailBody.dataset.conditionWired) return;
         detailBody.dataset.conditionWired = "true";
+        const repaint = (event) => { const entry = event.target.closest && event.target.closest(".condition-entry"); if (entry) paintConditionHint(entry); };
+        detailBody.addEventListener("input", repaint);
+        detailBody.addEventListener("change", repaint);
         detailBody.addEventListener("click", (event) => {
             const addButton = event.target.closest(".condition-add");
             if (addButton && detailBody.contains(addButton)) {
@@ -1350,6 +1441,7 @@
                 wrapper.innerHTML = buildConditionEntry({});
                 const entry = wrapper.firstElementChild;
                 entries.appendChild(entry);
+                paintConditionHint(entry);
                 entry.querySelector('[data-condition="step"]').focus();
                 return;
             }
@@ -1441,139 +1533,6 @@
     function readonlyRow(label, value) {
         return `<div class="detail-row"><div class="detail-label">${esc(label)}</div>
             <div class="detail-value readonly-value" data-raw-value="${esc(String(value))}">${esc(String(value))}</div></div>`;
-    }
-
-    function attachFloatingTooltip(control) {
-        let tooltip = null;
-
-        const hide = () => {
-            if (tooltip) {
-                tooltip.remove();
-                tooltip = null;
-            }
-        };
-
-        const show = () => {
-            hide();
-            tooltip = document.createElement("div");
-            tooltip.className = "response-floating-tooltip";
-            tooltip.textContent = control.dataset.tooltip || control.title || "";
-            document.body.appendChild(tooltip);
-
-            const rect = control.getBoundingClientRect();
-            const gap = 8;
-            const tooltipRect = tooltip.getBoundingClientRect();
-            const left = Math.min(
-                Math.max(gap, rect.left + (rect.width - tooltipRect.width) / 2),
-                window.innerWidth - tooltipRect.width - gap
-            );
-            const below = rect.bottom + gap;
-            const top = below + tooltipRect.height <= window.innerHeight
-                ? below
-                : rect.top - tooltipRect.height - gap;
-            tooltip.style.left = `${left}px`;
-            tooltip.style.top = `${Math.max(gap, top)}px`;
-            requestAnimationFrame(() => tooltip && tooltip.classList.add("visible"));
-        };
-
-        control._refreshTooltip = show;
-        control.addEventListener("mouseenter", show);
-        control.addEventListener("mouseleave", hide);
-        control.addEventListener("focus", show);
-        control.addEventListener("blur", hide);
-    }
-
-    // Shared bounded value renderer. The raw value is retained on the wrapper;
-    // the preview is presentation-only and is never used for copy or expansion.
-    function renderBoundedValue(value, options = {}) {
-        const rawValue = value === undefined || value === null ? "" : String(value);
-        const label = options.label || "value";
-        const className = options.className || "bounded-value";
-        const expandable = !options.truncate && (rawValue.length > 240 || rawValue.split("\\n").length > 8);
-        const wrapper = document.createElement("div");
-        wrapper.className = `${className} bounded-value-wrapper${expandable ? " is-expandable" : ""}`;
-        wrapper.dataset.rawValue = rawValue;
-
-        const region = document.createElement("div");
-        region.className = "bounded-value-region";
-        region.textContent = rawValue;
-        region.setAttribute("aria-label", `${label} content`);
-        wrapper.appendChild(region);
-
-        const actions = document.createElement("div");
-        actions.className = "bounded-value-actions";
-        const isResponseControl = className.includes("response-value");
-        const copyButton = document.createElement("button");
-        copyButton.type = "button";
-        copyButton.className = "value-copy btn btn-ghost btn-sm";
-        copyButton.setAttribute("aria-label", `Copy ${label}`);
-        copyButton.setAttribute("data-tooltip", "Copy");
-        if (!isResponseControl) copyButton.title = "Copy";
-        copyButton.innerHTML = '<span class="copy-icon" aria-hidden="true"></span>';
-        if (isResponseControl) attachFloatingTooltip(copyButton);
-        const feedback = document.createElement("span");
-        feedback.className = "value-copy-feedback";
-        feedback.setAttribute("role", "status");
-        feedback.setAttribute("aria-live", "polite");
-
-        let tooltipTimer;
-        const showCopyTooltip = (text) => {
-            copyButton.dataset.tooltip = text;
-            if (!isResponseControl) copyButton.title = text;
-            copyButton.dataset.tooltipVisible = "true";
-            if (copyButton._refreshTooltip) copyButton._refreshTooltip();
-            clearTimeout(tooltipTimer);
-            tooltipTimer = setTimeout(() => {
-                copyButton.dataset.tooltip = "Copy";
-                if (!isResponseControl) copyButton.title = "Copy";
-                delete copyButton.dataset.tooltipVisible;
-            }, 1400);
-        };
-
-        copyButton.addEventListener("click", () => {
-            const clipboard = navigator.clipboard;
-            if (!clipboard || typeof clipboard.writeText !== "function") {
-                feedback.textContent = "Clipboard unavailable";
-                feedback.className = "value-copy-feedback error";
-                showCopyTooltip("Copy failed");
-                return;
-            }
-            Promise.resolve().then(() => clipboard.writeText(rawValue)).then(() => {
-                feedback.textContent = "Copied";
-                feedback.className = "value-copy-feedback success";
-                showCopyTooltip("Copied");
-            }).catch(() => {
-                feedback.textContent = "Copy failed";
-                feedback.className = "value-copy-feedback error";
-                showCopyTooltip("Copy failed");
-            });
-        });
-        actions.appendChild(copyButton);
-
-        if (expandable) {
-            const expandButton = document.createElement("button");
-            expandButton.type = "button";
-            expandButton.className = "value-expand btn btn-ghost btn-sm";
-            expandButton.setAttribute("aria-label", `Expand ${label}`);
-            expandButton.setAttribute("aria-expanded", "false");
-            expandButton.setAttribute("data-tooltip", "Expand");
-            if (!isResponseControl) expandButton.title = "Expand";
-            expandButton.innerHTML = '<span class="expand-icon" aria-hidden="true"></span>';
-            if (isResponseControl) attachFloatingTooltip(expandButton);
-            expandButton.addEventListener("click", () => {
-                const expanded = wrapper.classList.toggle("is-expanded");
-                const action = expanded ? "Collapse" : "Expand";
-                expandButton.setAttribute("aria-expanded", String(expanded));
-                expandButton.setAttribute("aria-label", `${action} ${label}`);
-                expandButton.setAttribute("data-tooltip", action);
-                if (!isResponseControl) expandButton.title = action;
-                if (expandButton._refreshTooltip) expandButton._refreshTooltip();
-            });
-            actions.appendChild(expandButton);
-        }
-        actions.appendChild(feedback);
-        wrapper.appendChild(actions);
-        return wrapper;
     }
 
     function esc(str) { const d = document.createElement("div"); d.textContent = str; return d.innerHTML; }
@@ -1826,6 +1785,7 @@
     });
 
     async function startRun(extraBody, uploads = []) {
+        leaveBatchView();
         runBtn.disabled = true;
         runStatus.textContent = "Starting...";
         runStatus.className = "run-status-badge running";
@@ -1874,8 +1834,9 @@
     }
 
     pauseBtn.addEventListener("click", async () => {
-        if (!currentRunId) return;
-        await fetch(`/api/run/${currentRunId}/pause`, { method: "POST" });
+        const base = controlBase();
+        if (!base) return;
+        await fetch(`${base}/pause`, { method: "POST" });
         pauseBtn.classList.add("hidden");
         resumeBtn.classList.remove("hidden");
         runStatus.textContent = "Paused";
@@ -1883,8 +1844,9 @@
     });
 
     resumeBtn.addEventListener("click", async () => {
-        if (!currentRunId) return;
-        await fetch(`/api/run/${currentRunId}/resume`, { method: "POST" });
+        const base = controlBase();
+        if (!base) return;
+        await fetch(`${base}/resume`, { method: "POST" });
         resumeBtn.classList.add("hidden");
         pauseBtn.classList.remove("hidden");
         runStatus.className = "run-status-badge running";
@@ -1900,19 +1862,20 @@
     const stopConfirmOk = document.getElementById("stop-confirm-ok");
     function closeStopConfirm() { stopConfirmModal.classList.add("hidden"); }
     function stopRun() {
-        if (!currentRunId || stopBtn.disabled) return;
+        if (!controlBase() || stopBtn.disabled) return;
         stopConfirmModal.classList.remove("hidden");
         stopConfirmOk.focus();
     }
     async function confirmStopRun() {
         closeStopConfirm();
-        if (!currentRunId) return;
+        const base = controlBase();
+        if (!base) return;
         stopBtn.disabled = true;
         stopBtn.lastChild.textContent = " Stopping...";
         runStatus.textContent = "Stopping...";
         runStatus.className = "run-status-badge running";
         try {
-            const res = await fetch(`/api/run/${currentRunId}/stop`, { method: "POST" });
+            const res = await fetch(`${base}/stop`, { method: "POST" });
             if (!res.ok) throw new Error("run already finished");
         } catch (e) {
             showStopButton();   // the poll reports the final state
@@ -1994,187 +1957,186 @@
         }, 1000);
     }
 
-    // ── Manual step overlay ──────────────────────────────────
-    let manualOverlayEl = null;
-    let manualOverlaySeq = null;
+    // ── Test cases: variants of this flow, run together ──────
+    const casesTabs = document.getElementById("cases-tabs");
+    let batchId = null;
+    let batchView = null;
+    let activeRunId = null;
+    let tabPinned = false;
+    let batchTimer = null;
+    let batchBusy = false;
+    let tabsSignature = "";
 
-    // Split text into plain pieces and http(s) links. Punctuation that ends a sentence stays outside the link.
-    function splitLinks(text) {
-        const parts = [];
-        const re = /https?:\/\/[^\s<>"]+/g;
-        let last = 0, m;
-        while ((m = re.exec(text)) !== null) {
-            let url = m[0];
-            for (;;) {
-                const c = url[url.length - 1];
-                if (".,;:!?'\"]}".includes(c)) url = url.slice(0, -1);
-                else if (c === ")" && (url.match(/\)/g) || []).length > (url.match(/\(/g) || []).length) url = url.slice(0, -1);
-                else break;
-            }
-            if (/^https?:\/\/$/.test(url)) continue; // a bare scheme is not a link
-            if (m.index > last) parts.push({ text: text.slice(last, m.index) });
-            parts.push({ text: url, href: url });
-            last = m.index + url.length;
-            re.lastIndex = last;
-        }
-        if (last < text.length) parts.push({ text: text.slice(last) });
-        return parts.length ? parts : [{ text }];
+    let wantedRunLabel = null;    // ?run=<label>: the case to show first when the chart opens a test run
+
+    function updateRunLabel() {
+        runBtnLabel.textContent = selectedSteps.size ? `Run Selected (${selectedSteps.size})` : "Run Chain";
     }
 
-    function showManualOverlay(runId, data) {
-        if (manualOverlayEl) {
-            // Back-to-back manual steps can switch between two polls, so compare the step's sequence number.
-            if (manualOverlaySeq === data.manual_seq) return; // same step, already showing
-            hideManualOverlay();
-        }
-        manualOverlaySeq = data.manual_seq;
+    function controlBase() {
+        if (batchId && batchView && batchView.active) return `/api/cases/${batchId}`;
+        return currentRunId ? `/api/run/${currentRunId}` : null;
+    }
 
-        manualOverlayEl = document.createElement("div");
-        manualOverlayEl.className = "manual-overlay";
+    function allBatchRuns() {
+        return batchView ? [...(batchView.setup ? [batchView.setup] : []), ...batchView.runs] : [];
+    }
 
-        const card = document.createElement("div");
-        card.className = "manual-card";
+    function activeRunEntry() {
+        return allBatchRuns().find(r => r.run_id === activeRunId) || null;
+    }
 
-        const header = document.createElement("div");
-        header.className = "manual-header";
-        header.innerHTML = `<span class="manual-status-icon" aria-hidden="true"><span></span><span></span><span></span></span><span class="manual-title">Manual Step - ${esc(data.manual_step_name)}</span>`;
-        card.appendChild(header);
-
-        if (data.manual_instruction) {
-            const instrBlock = document.createElement("div");
-            instrBlock.className = "manual-instruction";
-            const lines = data.manual_instruction.split("\n").filter(l => l.trim());
-            lines.forEach(line => {
-                const p = document.createElement("p");
-                splitLinks(line).forEach(part => {
-                    if (!part.href) { p.appendChild(document.createTextNode(part.text)); return; }
-                    const a = document.createElement("a");
-                    a.className = "manual-link";
-                    a.href = part.href;
-                    a.textContent = part.text;
-                    a.target = "_blank";
-                    a.rel = "noopener noreferrer";
-                    a.title = "Opens in a new tab";
-                    p.appendChild(a);
-                });
-                instrBlock.appendChild(p);
-            });
-            if (data.manual_unresolved && data.manual_unresolved.length) {
-                const note = document.createElement("p");
-                note.className = "manual-unresolved";
-                note.textContent = `Not filled in yet: ${data.manual_unresolved.map(r => "${" + r + "}").join(", ")} (that step has not run or has no such key)`;
-                instrBlock.appendChild(note);
-            }
-            card.appendChild(instrBlock);
-        }
-
-        if (data.manual_print_ref && Object.keys(data.manual_print_ref).length) {
-            const refBlock = document.createElement("div");
-            refBlock.className = "manual-refs";
-            for (const [k, v] of Object.entries(data.manual_print_ref)) {
-                const row = document.createElement("div");
-                row.className = "manual-ref-row";
-                const key = document.createElement("div");
-                key.className = "manual-ref-key";
-                key.textContent = k;
-                row.appendChild(key);
-                row.appendChild(renderBoundedValue(v, { className: "manual-ref-val manual-ref-value", label: `reference ${k}`, truncate: true }));
-                refBlock.appendChild(row);
-            }
-            card.appendChild(refBlock);
-        }
-
-        // Values the step asks for (e.g. an OTP). They are saved under this step's name,
-        // so later steps can use them as ${step-name.key}.
-        const inputSpecs = data.manual_inputs || [];
-        const inputEls = [];
-        let inputError = null;
-        if (inputSpecs.length) {
-            const form = document.createElement("div");
-            form.className = "manual-inputs";
-            inputSpecs.forEach((spec, n) => {
-                const row = document.createElement("label");
-                row.className = "manual-input-row";
-                const label = document.createElement("span");
-                label.className = "manual-input-label";
-                label.textContent = spec.label || spec.key;
-                if (spec.required !== false) {
-                    const star = document.createElement("span");
-                    star.className = "manual-input-req";
-                    star.textContent = " *";
-                    label.appendChild(star);
-                }
-                const input = document.createElement("input");
-                input.type = spec.secret ? "password" : "text";
-                input.className = "manual-input";
-                input.value = spec.default || "";
-                input.autocomplete = spec.secret ? "new-password" : "off";
-                input.spellcheck = false;
-                input.setAttribute("data-lpignore", "true");
-                input.placeholder = spec.secret ? "Hidden as you type" : `Enter ${spec.label || spec.key}`;
-                input.dataset.key = spec.key;
-                const ref = document.createElement("span");
-                ref.className = "manual-input-ref";
-                ref.textContent = "${" + data.manual_step_name + "." + spec.key + "}";
-                row.append(label, input, ref);
-                form.appendChild(row);
-                inputEls.push({ spec, input });
-                if (n === 0) setTimeout(() => input.focus(), 50);
-            });
-            inputError = document.createElement("div");
-            inputError.className = "manual-input-error hidden";
-            form.appendChild(inputError);
-            card.appendChild(form);
-        }
-
-        const btn = document.createElement("button");
-        btn.className = "btn btn-primary manual-done-btn";
-        const idleLabel = inputSpecs.length ? "Submit & Continue" : "Mark as Done & Continue";
-        btn.innerHTML = `<svg class="icon icon-sm" style="margin-right:0.4rem"><use href="#i-play"/></svg> ${idleLabel}`;
-        const missingRequired = () => inputEls.some(({ spec, input }) => spec.required !== false && !input.value.trim() && !(spec.default));
-        const refreshBtn = () => { btn.disabled = missingRequired(); };
-        inputEls.forEach(({ input }) => {
-            input.addEventListener("input", () => { refreshBtn(); inputError.classList.add("hidden"); });
-            input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !btn.disabled) { e.preventDefault(); btn.click(); } });
+    function resetRunView() {
+        stepBoxes.forEach(box => {
+            box.className = box.className.replace(/\bstate-\w+/g, "");
+            const ind = box.querySelector(".step-result-indicator"); if (ind) ind.remove();
+            const sc = box.querySelector(".step-status-code"); if (sc) sc.remove();
+            box.parentElement.querySelectorAll(".side-connector, .eval-side-connector, .retry-side-connector").forEach(panel => panel.remove());
         });
-        refreshBtn();
-        btn.addEventListener("click", async () => {
-            btn.disabled = true;
-            btn.textContent = "Continuing...";
-            const values = {};
-            inputEls.forEach(({ spec, input }) => { values[spec.key] = input.value; });
+        responsePanel.classList.add("hidden");
+        responseList.innerHTML = "";
+        currentResponseResults = [];
+    }
+
+    function leaveBatchView() {
+        if (batchTimer) { clearInterval(batchTimer); batchTimer = null; }
+        batchId = null; batchView = null; activeRunId = null; tabPinned = false;
+        tabsSignature = "";
+        casesTabs.classList.add("hidden"); casesTabs.innerHTML = "";
+    }
+
+    // Test cases run from the Test cases page. /flow/<f>?batch=<id> draws that run's cases on this chart.
+    function attachBatch(id, label) {
+        leaveBatchView();
+        resetRunView();
+        batchId = id;
+        currentRunId = null;
+        wantedRunLabel = label || null;
+        runBtn.disabled = true;
+        runStatus.textContent = "Loading the test run...";
+        runStatus.className = "run-status-badge running";
+        showStopButton();
+        pollBatch();
+    }
+
+    const TAB_ICON = { queued: "○", running: "●", completed: "✓", aborted: "✗", stopped: "■", error: "!" };
+
+    function renderTabs() {
+        const runs = allBatchRuns();
+        const sig = JSON.stringify([runs.map(r => [r.run_id, r.status, r.waiting_manual]), activeRunId, batchView.cases.map(c => c.outcome)]);
+        casesTabs.classList.toggle("hidden", runs.length < 2 && !batchView.setup);
+        if (sig === tabsSignature) return;
+        tabsSignature = sig;
+        casesTabs.innerHTML = "";
+        runs.forEach(run => {
+            const isSetup = run.label === "setup";
+            const grades = batchView.cases.filter(c => run.case_ids.includes(c.id));
+            const bad = grades.some(g => ["FAIL", "ERROR", "NOT_RUN"].includes(g.outcome));
+            const tab = document.createElement("button");
+            tab.type = "button";
+            tab.setAttribute("role", "tab");
+            tab.className = `case-tab status-${run.status}` + (run.run_id === activeRunId ? " active" : "") + (bad ? " has-bad" : "");
+            tab.title = isSetup ? "Shared setup (runs once)" : (run.changes || "Source flow, unchanged");
+            tab.innerHTML = `<span class="case-tab-icon">${run.waiting_manual ? "✋" : TAB_ICON[run.status] || "○"}</span>
+                <span class="case-tab-label">${esc(isSetup ? "Setup (shared)" : run.label)}</span>`;
+            tab.addEventListener("click", () => selectTab(run.run_id));
+            casesTabs.appendChild(tab);
+        });
+    }
+
+    async function selectTab(runId) {
+        activeRunId = runId;
+        tabPinned = true;
+        tabsSignature = "";
+        if (batchView) renderTabs();
+        try {
+            const res = await fetch(`/api/run/${runId}`);
+            const data = await res.json();
+            if (!res.ok) return;
+            resetRunView();
+            updateStepStates(data, runId);
+            if (!batchView.active) showResponses(data.results);
+        } catch (e) { /* the next poll refreshes */ }
+    }
+
+    function pollBatch() {
+        if (batchTimer) clearInterval(batchTimer);
+        const tick = async () => {
+            if (batchBusy || !batchId) return;
+            batchBusy = true;
             try {
-                const res = await fetch(`/api/run/${runId}/manual-done`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ seq: data.manual_seq, values }),
-                });
-                if (res.status === 400 && inputError) {
-                    const err = await res.json();
-                    inputError.textContent = err.error || "Check the values and try again";
-                    inputError.classList.remove("hidden");
-                    btn.innerHTML = `<svg class="icon icon-sm" style="margin-right:0.4rem"><use href="#i-play"/></svg> ${idleLabel}`;
-                    refreshBtn();
+                const res = await fetch(`/api/cases/${batchId}`);
+                const view = await res.json();
+                if (!res.ok) throw new Error(view.error || "batch not found");
+                batchView = view;
+                const runs = allBatchRuns();
+                if (wantedRunLabel) {
+                    const want = runs.find(r => r.label === wantedRunLabel || (r.case_ids || []).includes(wantedRunLabel));
+                    if (want) { activeRunId = want.run_id; tabPinned = true; }
+                    wantedRunLabel = null;
                 }
-            } catch (e) { /* poll will pick up the state change */ }
-        });
-        card.appendChild(btn);
-        const stopLink = document.createElement("button");
-        stopLink.type = "button";
-        stopLink.className = "btn btn-ghost manual-stop-btn";
-        stopLink.textContent = "Stop run";
-        stopLink.addEventListener("click", stopRun);
-        card.appendChild(stopLink);
-        manualOverlayEl.appendChild(card);
-        document.querySelector(".main-content").appendChild(manualOverlayEl);
-    }
-
-    function hideManualOverlay() {
-        if (manualOverlayEl) {
-            manualOverlayEl.remove();
-            manualOverlayEl = null;
-        }
-        manualOverlaySeq = null;
+                if (!tabPinned || !runs.some(r => r.run_id === activeRunId)) {
+                    const first = view.setup && (view.status === "setup" || view.status === "setup_failed") ? view.setup : view.runs[0];
+                    activeRunId = first ? first.run_id : null;
+                }
+                renderTabs();
+                let data = null;
+                if (activeRunId) {
+                    const r = await fetch(`/api/run/${activeRunId}`);
+                    if (r.ok) { data = await r.json(); updateStepStates(data, activeRunId); }
+                }
+                const waiting = runs.filter(r => r.waiting_manual);
+                if (waiting.length) {
+                    const w = waiting[0];
+                    showManualOverlay(w.run_id, { ...w.manual, case_label: w.label === "setup" ? "Setup" : w.label, more_waiting: waiting.length - 1 });
+                } else {
+                    hideManualOverlay();
+                }
+                const finished = view.runs.filter(r => ["completed", "aborted", "stopped", "error"].includes(r.status)).length;
+                if (view.active) {
+                    runStatus.className = "run-status-badge running";
+                    if (waiting.length) runStatus.textContent = `${waiting.length} case${waiting.length === 1 ? "" : "s"} waiting for you`;
+                    else if (view.status === "setup") runStatus.textContent = "Running the shared setup...";
+                    else runStatus.textContent = `${view.paused ? "Paused" : "Running"} ${finished}/${view.runs.length} runs`;
+                    pauseBtn.classList.toggle("hidden", view.paused);
+                    resumeBtn.classList.toggle("hidden", !view.paused);
+                } else {
+                    clearInterval(batchTimer); batchTimer = null;
+                    runBtn.disabled = false;
+                    pauseBtn.classList.add("hidden"); resumeBtn.classList.add("hidden"); stopBtn.classList.add("hidden");
+                    closeStopConfirm();
+                    hideManualOverlay();
+                    const c = view.summary || {};
+                    if (view.status === "setup_failed") {
+                        runStatus.textContent = "Setup did not finish, so no case was run";
+                        runStatus.className = "run-status-badge error";
+                    } else if (view.stop_requested) {
+                        runStatus.textContent = "■ Stopped";
+                        runStatus.className = "run-status-badge stopped";
+                    } else if (view.cases.length) {
+                        const bad = (c.fail || 0) + (c.error || 0) + (c.not_run || 0);
+                        runStatus.textContent = `${bad ? "✗" : "✓"} ${c.pass || 0} passed, ${c.fail || 0} failed${c.not_run ? `, ${c.not_run} not run` : ""}`;
+                        runStatus.className = `run-status-badge ${bad ? "error" : "done"}`;
+                    } else {
+                        const status = view.runs[0] ? view.runs[0].status : "completed";
+                        runStatus.textContent = status === "completed" ? "✓ Source flow finished" : `Source flow ${status}`;
+                        runStatus.className = `run-status-badge ${status === "completed" ? "done" : "error"}`;
+                    }
+                    if (data) showResponses(data.results);
+                }
+            } catch (err) {
+                clearInterval(batchTimer); batchTimer = null;
+                runBtn.disabled = false;
+                pauseBtn.classList.add("hidden"); resumeBtn.classList.add("hidden"); stopBtn.classList.add("hidden");
+                hideManualOverlay();
+                runStatus.textContent = err.message === "batch not found" ? "That test run is no longer available" : "Poll error";
+                runStatus.className = "run-status-badge error";
+            } finally {
+                batchBusy = false;
+            }
+        };
+        batchTimer = setInterval(tick, 1000);
+        tick();
     }
 
     function statusClass(code) {
@@ -2402,6 +2364,17 @@
     }
 
     function resumeTrackingRun(runId) {
+        if (batchId) {
+            runBtn.disabled = true;
+            responsePanel.classList.add("hidden");
+            runStatus.textContent = "Retrying...";
+            runStatus.className = "run-status-badge running";
+            pauseBtn.classList.remove("hidden");
+            resumeBtn.classList.add("hidden");
+            showStopButton();
+            pollBatch();
+            return;
+        }
         currentRunId = runId;
         runBtn.disabled = true;
         responsePanel.classList.add("hidden");
@@ -2459,7 +2432,8 @@
             .trim()
             .replace(/[^a-z0-9._-]+/gi, "-")
             .replace(/^-+|-+$/g, "") || "api-chain-run";
-        return `${name}-step-responses.${extension}`;
+        const ctx = batchView ? activeRunEntry() : null;
+        return `${name}${ctx ? "-" + String(ctx.label).replace(/[^a-z0-9._-]+/gi, "-") : ""}-step-responses.${extension}`;
     }
 
     function downloadResponseFile(content, filename, mimeType) {
@@ -2475,7 +2449,12 @@
     }
 
     function downloadResponsesCsv() {
-        const rows = [["Step", "Status", "Executed At", "Duration", "Response"], ...responseExportRows(currentResponseResults)];
+        const ctx = batchView ? activeRunEntry() : null;
+        const lead = ctx ? [ctx.label, ctx.changes || ""] : null;   // which case this is, and what it changed
+        const rows = [
+            [...(lead ? ["Case", "Changes"] : []), "Step", "Status", "Executed At", "Duration", "Response"],
+            ...responseExportRows(currentResponseResults).map(row => (lead ? [...lead, ...row] : row)),
+        ];
         const csv = rows.map(row => row.map(csvCell).join(",")).join("\r\n");
         downloadResponseFile(`\uFEFF${csv}`, safeDownloadName("csv"), "text/csv;charset=utf-8");
     }
@@ -2638,4 +2617,6 @@
     // ── Init ─────────────────────────────────────────────────
     renderFlow();
     renderSidebarSteps();
+    const linked = new URLSearchParams(window.location.search);
+    if (linked.get("batch")) attachBatch(linked.get("batch"), linked.get("run"));
 })();

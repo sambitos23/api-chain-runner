@@ -1,9 +1,10 @@
 """Focused source-contract tests for the shared flow value renderer."""
 from pathlib import Path
+from tests.ui_source import flow_js_text
 
 
 ROOT = Path(__file__).parents[1]
-FLOW_JS = (ROOT / "api_chain_runner/ui/static/flow.js").read_text(encoding="utf-8")
+FLOW_JS = flow_js_text()
 FLOW_HTML = (ROOT / "api_chain_runner/ui/templates/flow.html").read_text(encoding="utf-8")
 
 

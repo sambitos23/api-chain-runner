@@ -7,6 +7,7 @@ import yaml
 
 from api_chain_runner.runner import ChainRunner
 from api_chain_runner.ui import server
+from tests.tables import rows_as_one_test
 
 
 def write_flow(directory: Path) -> Path:
@@ -177,7 +178,7 @@ def test_delete_uses_in_app_confirmation_popup():
     assert "method: \"DELETE\"" in script
 
 
-@pytest.mark.parametrize(
+@rows_as_one_test(
     "position, expected",
     [(0, ["new", "first", "second"]), (1, ["first", "new", "second"]), (2, ["first", "second", "new"]), (None, ["first", "second", "new"])],
 )
@@ -192,7 +193,7 @@ def test_insert_step_at_position(tmp_path, monkeypatch, position, expected):
     assert [step["name"] for step in stored["chain"]] == expected
 
 
-@pytest.mark.parametrize("position", [-1, 3, "1", True, 1.5])
+@rows_as_one_test("position", [-1, 3, "1", True, 1.5])
 def test_insert_step_rejects_invalid_position(tmp_path, monkeypatch, position):
     flow = write_flow(tmp_path)
     before = flow.read_text(encoding="utf-8")

@@ -9,9 +9,11 @@ import pytest
 from api_chain_runner.executor import StepExecutor
 from api_chain_runner.models import StepResult
 from api_chain_runner.ui import server
+from tests.ui_source import flow_js_text
+from tests.tables import rows_as_one_test
 
 ROOT = Path(__file__).resolve().parents[1] / "api_chain_runner/ui"
-FLOW_JS = (ROOT / "static/flow.js").read_text(encoding="utf-8")
+FLOW_JS = flow_js_text()
 STYLE_CSS = (ROOT / "static/style.css").read_text(encoding="utf-8")
 
 CHAIN = """
@@ -121,7 +123,7 @@ def test_full_run_still_skips_when_condition_step_has_no_stored_response(client,
     assert [s.name for s in executed] == ["login", "search", "last"]
 
 
-@pytest.mark.parametrize("steps", [[], "1", [True], [-1], [1.5]])
+@rows_as_one_test("steps", [[], "1", [True], [-1], [1.5]])
 def test_invalid_selection_is_rejected(client, executed, steps):
     res = client.post("/api/run", json={"flow_path": "flow.yaml", "steps": steps})
     assert res.status_code == 400
@@ -245,7 +247,7 @@ def test_browser_picked_file_is_uploaded_with_the_run_and_cleaned_up(file_client
     assert server._run_temp_dirs == {}
 
 
-@pytest.mark.parametrize(
+@rows_as_one_test(
     "files",
     [
         [{"field": "nope", "index": 0, "path": "/x"}],
@@ -341,5 +343,15 @@ def test_manual_done_without_seq_still_works(tmp_path, monkeypatch, executed):
 
 
 def test_overlay_is_rebuilt_when_the_manual_step_changes():
-    assert "manualOverlaySeq === data.manual_seq" in FLOW_JS
+    assert "manualOverlayKey === overlayKey" in FLOW_JS
     assert "JSON.stringify({ seq: data.manual_seq, values })" in FLOW_JS
+
+
+def test_ctrl_cmd_drag_selects_steps():
+    """Ctrl/Cmd+drag over the canvas selects steps; there is no separate Select button."""
+    assert "select-mode-btn" not in (ROOT / "templates/flow.html").read_text(encoding="utf-8")
+    assert "selectMode" not in FLOW_JS
+    assert "function setupMarquee()" in FLOW_JS and "select-marquee" in FLOW_JS
+    assert "!(e.ctrlKey || e.metaKey) || e.target.closest(SKIP)" in FLOW_JS
+    assert ".select-marquee" in STYLE_CSS
+    assert "user-select: none" not in STYLE_CSS  # pinned by the sidebar tests

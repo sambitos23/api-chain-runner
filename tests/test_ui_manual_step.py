@@ -1,10 +1,11 @@
 """Source contracts for the Figma-aligned manual-step runtime card."""
 
 from pathlib import Path
+from tests.ui_source import flow_js_text
 
 
 ROOT = Path(__file__).parents[1]
-FLOW_JS = (ROOT / "api_chain_runner/ui/static/flow.js").read_text(encoding="utf-8")
+FLOW_JS = flow_js_text()
 STYLE_CSS = (ROOT / "api_chain_runner/ui/static/style.css").read_text(encoding="utf-8")
 
 
@@ -49,7 +50,7 @@ def test_copy_button_exposes_hover_and_copied_tooltips():
 
 
 def test_manual_reference_tooltip_can_escape_field_and_value_is_centered():
-    assert 'font-family: \'SF Mono\',\'Fira Code\',monospace; overflow: visible;' in STYLE_CSS
+    assert 'font-family: var(--font-code); overflow: visible;' in STYLE_CSS
     assert '.manual-ref-val.bounded-value-wrapper .bounded-value-region' in STYLE_CSS
     assert 'align-self: center;' in STYLE_CSS
     assert 'line-height: 1.2;' in STYLE_CSS

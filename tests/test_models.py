@@ -10,6 +10,7 @@ from api_chain_runner.models import (
     StepResult,
     validate_steps,
 )
+from tests.tables import rows_as_one_test
 
 
 # ---------------------------------------------------------------------------
@@ -31,7 +32,7 @@ class TestStepDefinitionValidation:
         step = self._make_step()
         step.validate()  # should not raise
 
-    @pytest.mark.parametrize("method", ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
+    @rows_as_one_test("method", ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
     def test_all_valid_http_methods(self, method):
         step = self._make_step(method=method)
         step.validate()

@@ -1,0 +1,40 @@
+<div id="cases-editor" class="request-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="ce-title">
+    <div class="ce-panel">
+        <header class="rp-header">
+            <div class="rp-title">
+                <h3 id="ce-title">Test cases</h3>
+                <span id="ce-file" class="rp-step-no"></span>
+            </div>
+            <button id="ce-close" type="button" class="rp-icon-btn" aria-label="Close" title="Close (Esc)"><svg class="icon"><use href="#i-x"/></svg></button>
+        </header>
+        <div class="ce-setupbar">
+            <label class="ce-setup-label">Shared setup
+                <select id="ce-setup" class="ce-select" aria-label="Number of leading steps that run once for all cases"></select>
+            </label>
+            <span id="ce-setup-note" class="ce-note"></span>
+        </div>
+        <div class="ce-body">
+            <nav id="ce-steps" class="ce-steps" aria-label="Steps"></nav>
+            <section class="ce-main">
+                <div class="ce-toolbar">
+                    <div id="ce-step-title" class="ce-step-title"></div>
+                    <button id="ce-add-row" type="button" class="rp-btn rp-btn-sm"><svg class="icon icon-sm"><use href="#i-plus"/></svg><span>Add payload</span></button>
+                    <div class="ce-menu-wrap">
+                        <button id="ce-add-col" type="button" class="rp-btn rp-btn-sm" aria-haspopup="true"><svg class="icon icon-sm"><use href="#i-plus"/></svg><span>Column</span></button>
+                        <div id="ce-col-menu" class="ce-col-menu hidden"></div>
+                    </div>
+                </div>
+                <div id="ce-grid" class="ce-grid-wrap"></div>
+                <div id="ce-hint" class="ce-hint"></div>
+            </section>
+        </div>
+        <div id="ce-checks-pop" class="ce-checks-pop hidden" role="dialog" aria-label="Body checks"></div>
+        <footer class="env-footer">
+            <span id="ce-status" class="env-status"></span>
+            <div class="env-footer-actions">
+                <button id="ce-cancel" type="button" class="rp-btn">Close</button>
+                <button id="ce-save" type="button" class="rp-send env-save" disabled><svg class="icon icon-sm"><use href="#i-save"/></svg><span>Save cases</span></button>
+            </div>
+        </footer>
+    </div>
+</div>

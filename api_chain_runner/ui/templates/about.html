@@ -37,6 +37,7 @@
                     <a href="#flow-page">The flow page</a>
                     <a href="#request-panel">Request panel</a>
                     <a href="#environment">Environment</a>
+                    <a href="#test-cases">Test cases</a>
                     <a href="#flow-docs">Flow documentation</a>
                     <a href="#shortcuts">Shortcuts</a>
                     <a href="#creator">Creator and support</a>
@@ -159,7 +160,7 @@ chain:
                         <thead><tr><th>Control</th><th>What it does</th></tr></thead>
                         <tbody>
                             <tr><td>Run Chain</td><td>Runs every step in order.</td></tr>
-                            <tr><td>Ctrl/Cmd + click cards</td><td>Selects steps. Run then executes only those and asks for the payload, query and file values they use.</td></tr>
+                            <tr><td>Ctrl/Cmd + click, or Ctrl/Cmd + drag</td><td>Selects steps: click cards one by one, or drag a box over several on the empty canvas. Run then executes only those and asks for the payload, query and file values they use.</td></tr>
                             <tr><td>Pause, Resume, Stop</td><td>Appear during a run. Stop ends it at the current step and shows a report of what ran.</td></tr>
                             <tr><td>Retry</td><td>Shown on a failed stop-on-fail step. Re-runs it and continues with the data collected so far.</td></tr>
                             <tr><td>Click a card</td><td>Opens the edit drawer for URL, headers, payload, polling and retry. <strong>Save Changes</strong> writes to the YAML.</td></tr>
@@ -180,6 +181,24 @@ chain:
                     <p>The <strong>Environment</strong> button in the sidebar opens your <code>.env</code> file. Add, edit or delete variables, then reference them as <code>${ENV:NAME}</code>. Values stay hidden until you choose Show values, and changes apply to the next run without a restart.</p>
                 </section>
 
+                <section id="test-cases" class="guide-section">
+                    <h2>Test cases</h2>
+                    <p>Open <strong>Test cases</strong> in a flow's sidebar to run the same flow with different values. The page is a table: one row per test case and one column per step.</p>
+                    <table class="guide-table">
+                        <thead><tr><th>Control</th><th>What it does</th></tr></thead>
+                        <tbody>
+                            <tr><td>Click a cell</td><td>Opens the side panel for that case and step. <strong>Changes</strong> sets what the step sends instead of the flow's values; one case can change several steps.</td></tr>
+                            <tr><td>Check tab</td><td>The expected status and body checks for that step. A case is checked on one step and reports Pass or Fail.</td></tr>
+                            <tr><td>Tick boxes</td><td>Pick the cases to run. Shift + click ticks a range.</td></tr>
+                            <tr><td>Ctrl/Cmd + click or drag</td><td>Picks cells (a case's step) to run only those steps. Drag a box over several cells, or Ctrl/Cmd + click a step's header to pick it for every case. Picked cases run just those steps; ticked cases with no picks run every step. Esc clears the picks. Nothing is saved to the file.</td></tr>
+                            <tr><td>Run N cases</td><td>Saves, then runs the ticked cases. Every cell fills in with its status code; click it to see the response and turn a value into a check.</td></tr>
+                            <tr><td>Results panel</td><td>Under the table: one row per case, one column per step, each cell showing the status, time and a preview of the response. At its top: one block per case, outcome filters, Re-run failed, View on chart and the CSV downloads. Click a cell for the full body. Wrap text shows more.</td></tr>
+                            <tr><td>Check types</td><td>Text, whole numbers, decimals and true / false work with every operator. <code>equals</code> matches text as written and numbers by value (1.0 equals 1), and true / false in any letter case. <code>contains</code>, <code>starts_with</code> and <code>ends_with</code> search a number as text (500 contains 5). <code>&gt;</code> and <code>&lt;</code> compare numbers, and text that is a number, by value, and other text letter by letter (good for dates). <code>null</code> needs is_null. After a run the page shows each value's type under the check, and warns only when an operator would not do what it looks like. A number you type in Expected Value is saved as a number; put it in quotes ('1') to save it as text.</td></tr>
+                            <tr><td>Shared setup</td><td>Leading steps, such as auth, that run once and are shared. Every selected case then runs the rest of the flow on its own, so each makes its own lead or order.</td></tr>
+                        </tbody>
+                    </table>
+                </section>
+
                 <section id="flow-docs" class="guide-section">
                     <h2>Flow documentation</h2>
                     <p>Every flow has a Documentation page, reached from the sidebar of the flow. It holds a title, description, group, tags, rich-text notes, authors and a change log, so the team knows what a chain is for.</p>
@@ -191,7 +210,7 @@ chain:
                         <thead><tr><th>Keys</th><th>Action</th></tr></thead>
                         <tbody>
                             <tr><td><kbd>/</kbd></td><td>Focus search on the dashboard</td></tr>
-                            <tr><td><kbd>Ctrl/Cmd</kbd> + click</td><td>Select steps to run</td></tr>
+                            <tr><td><kbd>Ctrl/Cmd</kbd> + click or drag</td><td>Select steps to run</td></tr>
                             <tr><td><kbd>Ctrl/Cmd</kbd> + <kbd>Enter</kbd></td><td>Send, in the request panel</td></tr>
                             <tr><td><kbd>Esc</kbd></td><td>Close popups and the tour, clear the selection</td></tr>
                         </tbody>

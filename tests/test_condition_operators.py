@@ -1,14 +1,16 @@
 """Tests for backward-compatible dependent-step condition operators."""
-
 import pytest
-
 from api_chain_runner.models import ConditionConfig
 from api_chain_runner.runner import ChainRunner
+from tests.tables import check_table
 
 
-@pytest.mark.parametrize(
-    ("actual", "operator", "expected", "result"),
-    [
+def test_every_condition_operator():
+    def check(actual, operator, expected, result):
+        condition = ConditionConfig(step="source", key_path="value", expected_value=expected, operator=operator)
+        assert ChainRunner.condition_matches(actual, condition) is result, f"{actual!r} {operator} {expected!r}"
+
+    check_table([
         ("okyc", "equals", "okyc", True),
         ("okyc", "not_equals", "udyam", True),
         (["okyc", "udyam"], "contains", "okyc", True),
@@ -21,13 +23,7 @@ from api_chain_runner.runner import ChainRunner
         ("APPROVED", "ends_with", "VED", True),
         (None, "is_null", "", True),
         ("value", "is_not_null", "", True),
-    ],
-)
-def test_condition_operators(actual, operator, expected, result):
-    condition = ConditionConfig(
-        step="source", key_path="value", expected_value=expected, operator=operator
-    )
-    assert ChainRunner.condition_matches(actual, condition) is result
+    ], check)
 
 
 def test_legacy_condition_defaults_to_equals():

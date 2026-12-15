@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from api_chain_runner.ui import server
+from tests.ui_source import flow_js_text
 
 
 CONDITION = {
@@ -121,7 +122,15 @@ def test_step_update_rejects_malformed_condition_entry(flow_dir):
     assert 400 <= response.status_code < 500
 
 
-FLOW_JS = Path(__file__).parents[1] / "api_chain_runner/ui/static/flow.js"
+class _FlowSource:
+    """flow.js plus the shared manual-step overlay, readable like a file."""
+
+    @staticmethod
+    def read_text(encoding="utf-8"):
+        return flow_js_text()
+
+
+FLOW_JS = _FlowSource()
 STYLE_CSS = Path(__file__).parents[1] / "api_chain_runner/ui/static/style.css"
 
 
