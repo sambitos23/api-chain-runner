@@ -2141,3 +2141,14 @@ body.tc-has-picks .tc-page { padding-bottom: 6rem; }
 .tc-res-bar.hidden { display: none; }
 .tc-res-bar .tc-strip { flex: 1 1 260px; margin: 0; }
 .tc-res-tools { flex-wrap: wrap; justify-content: flex-end; }
+.tc-json-edit { min-height: 340px; flex: 1 1 340px; }
+.tc-json-status { min-height: 1.1rem; font-size: 0.72rem; line-height: 1.45; color: var(--text-muted); overflow-wrap: anywhere; }
+.tc-json-status.is-error { color: var(--red); }
+.tc-json-status.is-warn { color: var(--orange); }
+.tc-res-cell { position: relative; }
+.tc-retry { position: absolute; top: 0.35rem; right: 0.4rem; z-index: 1; display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.15rem 0.5rem; border: 1px solid var(--border-light); border-radius: 4px; background: var(--bg-card); color: var(--text); font-size: 0.68rem; line-height: 1.4; cursor: pointer; opacity: 0; pointer-events: none; transition: opacity 0.12s, border-color 0.12s, color 0.12s; }
+.tc-res-cell:hover .tc-retry, .tc-res-cell:focus-within .tc-retry { opacity: 1; pointer-events: auto; }
+.tc-retry:hover { border-color: var(--accent); color: var(--accent); }
+.tc-retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tc-retry:disabled { opacity: 0.55; cursor: default; }
+@media (hover: none) { .tc-retry { opacity: 1; pointer-events: auto; } }

@@ -39,6 +39,15 @@
     const picked = new Set();        // "uid:stepIndex": cells picked with Ctrl/Cmd (run only these steps, this time only)
     let lastTicked = null;
     let drawer = null;               // { uid, step, tab }
+    // Changes tab shows the step's whole request as one JSON document. The choice is kept in the browser, so it
+    // stays the same for every case and step and after a reload, until it is switched again.
+    const JSON_MODE_KEY = "acr-tc-json-mode";
+    let jsonMode = false;
+    try { jsonMode = localStorage.getItem(JSON_MODE_KEY) === "1"; } catch (e) { /* storage blocked: the choice lasts until reload */ }
+    function setJsonMode(on) {
+        jsonMode = on;
+        try { localStorage.setItem(JSON_MODE_KEY, on ? "1" : "0"); } catch (e) { /* ignore */ }
+    }
     let batch = null;                // { id, view, started, setupCount }
     let pollTimer = null, polling = false;
     let filter = "all";
@@ -90,6 +99,15 @@
         if (typeof value === "string") return value;
         return JSON.stringify(value);
     }
+    // A value typed in the JSON editor keeps its exact JSON type (a "30" stays text, a 30 stays a number);
+    // r.exact remembers it for as long as the cell text is unchanged.
+    const exactKey = (stepName, key) => stepName + "\u0000" + key;
+    const cellText = (v) => v === "" ? '""' : display(v);
+    function cellValue(r, stepName, key, def, text) {
+        const ex = r.exact && r.exact[exactKey(stepName, key)];
+        if (ex && ex.text === String(text)) return ex.value;
+        return coerce(key.split(":")[0], def ? def.type : "new", String(text));
+    }
     function coerce(kind, type, text) {
         const t = text.trim();
         if (t === '""') return "";
@@ -117,11 +135,13 @@
         return { uid: ++uid, id: "", existing: false, title: "", type: "", changes: {}, graded: "", status: "", checks: [], only: null, error: "", orig: "" };
     }
     function rowFromRaw(raw) {
-        const changes = {};
+        const changes = {}, exact = {};
         Object.entries(raw.changes || {}).forEach(([stepName, spec]) => {
             const cells = {};
             KINDS.forEach(kind => Object.entries((spec || {})[kind] || {}).forEach(([name, v]) => {
-                cells[`${kind}:${name}`] = Array.isArray(v) ? JSON.stringify(v) : display(v);
+                const key = `${kind}:${name}`;
+                cells[key] = Array.isArray(v) ? JSON.stringify(v) : cellText(v);
+                exact[exactKey(stepName, key)] = { text: cells[key], value: v };      // saved back as written until the cell is edited
             }));
             if (Object.keys(cells).length) changes[stepName] = cells;
         });
@@ -130,7 +150,7 @@
         const checks = (expect.body || []).map(b => ({ key_path: String(b.key_path ?? ""), operator: b.operator || "equals", value: String(b.value ?? b.expected_value ?? "") }));
         const row = {
             uid: ++uid, id: String(raw.id), existing: true, title: raw.title ? String(raw.title) : "", type: raw.type ? String(raw.type) : "",
-            changes, graded: raw.step ? String(raw.step) : "", status, checks, only: Array.isArray(raw.steps) ? raw.steps.map(String) : null, error: "",
+            changes, exact, graded: raw.step ? String(raw.step) : "", status, checks, only: Array.isArray(raw.steps) ? raw.steps.map(String) : null, error: "",
         };
         row.orig = snap(row);
         return row;
@@ -165,7 +185,7 @@
                 const [kind, ...rest] = key.split(":");
                 const name = rest.join(":");
                 const def = defs.find(d => d.kind === kind && d.name === name);
-                ((ch[stepName] ||= {})[kind] ||= {})[name] = coerce(kind, def ? def.type : "new", String(text));
+                ((ch[stepName] ||= {})[kind] ||= {})[name] = cellValue(r, stepName, key, def, text);
             });
         });
         if (Object.keys(ch).length) out.changes = ch;
@@ -526,26 +546,48 @@
     (function setupMarquee() {
         const wrap = $("tc-table-wrap");
         const SKIP = "input, select, textarea, a, .tc-type, .tc-act, .tc-check, .tc-all, .tc-wait-btn";
-        let start = null, last = null, box = null, base = null, active = false, scroller = null;
-        function hits(r) {
+        let press = null, start = null, last = null, box = null, base = null, active = false, scroller = null;
+        // The box is anchored in the table's own coordinates (start), not on screen, so it keeps its corner
+        // while the table scrolls under it and the cells that scrolled out of view stay picked.
+        // visible() is the part of the table you can see: not under the sticky case column or header, nor past the scrollbars.
+        function visible() {
+            const wr = wrap.getBoundingClientRect();
+            const caseTh = table.querySelector("th.tc-th-case"), head = table.querySelector("thead");
+            return {
+                left: Math.max(wr.left + wrap.clientLeft, caseTh ? caseTh.getBoundingClientRect().right : -Infinity),
+                right: wr.left + wrap.clientLeft + wrap.clientWidth,
+                top: Math.max(wr.top + wrap.clientTop, head ? head.getBoundingClientRect().bottom : -Infinity),
+                bottom: wr.top + wrap.clientTop + wrap.clientHeight,
+            };
+        }
+        const clampTo = (p, v) => ({ x: Math.min(Math.max(p.x, v.left), v.right), y: Math.min(Math.max(p.y, v.top), v.bottom) });
+        function toContent(p) {
+            const wr = wrap.getBoundingClientRect();
+            return { x: p.x - wr.left + wrap.scrollLeft, y: p.y - wr.top + wrap.scrollTop };
+        }
+        function hits(r) {                                  // r is in table coordinates
             const out = [];
-            const caseTh = table.querySelector("th.tc-th-case");
-            const left = caseTh ? caseTh.getBoundingClientRect().right : -Infinity;      // cells under the sticky case column are hidden
-            const right = Infinity;
             const wr = wrap.getBoundingClientRect();
             table.querySelectorAll("td.tc-cell").forEach(td => {
                 const i = Number(td.dataset.step);
                 if (isSetup(i) || td.parentElement.classList.contains("hidden")) return;
                 const b = td.getBoundingClientRect();
-                const l = Math.max(b.left, left), rr = Math.min(b.right, right, wr.right), t = Math.max(b.top, wr.top), bt = Math.min(b.bottom, wr.bottom);
-                if (rr > l && bt > t && rr > r.left && l < r.right && bt > r.top && t < r.bottom) out.push(pickKey(td.dataset.uid, i));
+                const l = b.left - wr.left + wrap.scrollLeft, t = b.top - wr.top + wrap.scrollTop;
+                if (l + b.width > r.left && l < r.right && t + b.height > r.top && t < r.bottom) out.push(pickKey(td.dataset.uid, i));
             });
             return out;
         }
         function update() {
             if (!active || !last) return;
-            const r = { left: Math.min(start.x, last.x), top: Math.min(start.y, last.y), right: Math.max(start.x, last.x), bottom: Math.max(start.y, last.y) };
-            Object.assign(box.style, { left: r.left + "px", top: r.top + "px", width: r.right - r.left + "px", height: r.bottom - r.top + "px" });
+            const vis = visible();
+            const a = start, b = toContent(clampTo(last, vis));
+            const r = { left: Math.min(a.x, b.x), top: Math.min(a.y, b.y), right: Math.max(a.x, b.x), bottom: Math.max(a.y, b.y) };
+            // Draw only the part of the box that is on screen.
+            const wr = wrap.getBoundingClientRect();
+            const sx = wr.left - wrap.scrollLeft, sy = wr.top - wrap.scrollTop;
+            const l = Math.max(r.left + sx, vis.left), t = Math.max(r.top + sy, vis.top);
+            const rt = Math.min(r.right + sx, vis.right), bt = Math.min(r.bottom + sy, vis.bottom);
+            Object.assign(box.style, { left: l + "px", top: t + "px", width: Math.max(0, rt - l) + "px", height: Math.max(0, bt - t) + "px" });
             picked.clear();
             base.forEach(k => picked.add(k));
             hits(r).forEach(k => picked.add(k));
@@ -553,21 +595,22 @@
         }
         function edgeScroll() {
             if (!active || !last) return;
-            const wr = wrap.getBoundingClientRect(), m = 40, step = 18;
-            if (last.x > wr.right - m) wrap.scrollLeft += step; else if (last.x < wr.left + m + 300) wrap.scrollLeft -= step;
-            if (last.y > wr.bottom - m) wrap.scrollTop += step; else if (last.y < wr.top + m + 50) wrap.scrollTop -= step;
+            const vis = visible(), m = 40, step = 18;
+            if (last.x > vis.right - m) wrap.scrollLeft += step; else if (last.x < vis.left + m) wrap.scrollLeft -= step;
+            if (last.y > vis.bottom - m) wrap.scrollTop += step; else if (last.y < vis.top + m) wrap.scrollTop -= step;
             update();
         }
         function move(e) {
             if (!start) return;
             last = { x: e.clientX, y: e.clientY };
             if (!active) {
-                if (Math.hypot(last.x - start.x, last.y - start.y) < 5) return;
+                if (Math.hypot(last.x - press.x, last.y - press.y) < 5) return;
                 active = true;
                 box = document.createElement("div");
                 box.className = "select-marquee";
                 document.body.appendChild(box);
                 document.addEventListener("selectstart", noSelect);
+                wrap.addEventListener("scroll", update);          // wheel or trackpad scrolling while dragging
                 scroller = setInterval(edgeScroll, 40);
             }
             update();
@@ -581,6 +624,7 @@
             window.removeEventListener("pointerup", finish);
             window.removeEventListener("pointercancel", finish);
             document.removeEventListener("selectstart", noSelect);
+            wrap.removeEventListener("scroll", update);
             clearInterval(scroller);
             if (active) {
                 suppressClick = true;                   // the click that follows a drag must not open a cell
@@ -590,12 +634,12 @@
                 updatePickUI();
             }
             if (box) box.remove();
-            start = last = box = base = scroller = null; active = false;
+            press = start = last = box = base = scroller = null; active = false;
         }
         wrap.addEventListener("pointerdown", (e) => {
             if (e.button !== 0 || !(e.ctrlKey || e.metaKey) || e.target.closest(SKIP)) return;
-            start = { x: e.clientX, y: e.clientY };
-            last = { ...start };
+            press = last = { x: e.clientX, y: e.clientY };
+            start = toContent(clampTo(press, visible()));
             base = new Set(picked);
             window.addEventListener("pointermove", move);
             window.addEventListener("pointerup", finish);
@@ -623,7 +667,7 @@
         return r;
     }
     function duplicateRow(r) {
-        const copy = { ...blankRow(), title: r.title ? `${r.title} (copy)` : "", type: r.type, changes: JSON.parse(JSON.stringify(r.changes)),
+        const copy = { ...blankRow(), title: r.title ? `${r.title} (copy)` : "", type: r.type, changes: JSON.parse(JSON.stringify(r.changes)), exact: { ...(r.exact || {}) },
             graded: r.graded, status: r.status, checks: r.checks.map(c => ({ ...c })) };
         rows.splice(rows.indexOf(r) + 1, 0, copy);
         renderTable();
@@ -731,9 +775,131 @@
         return `<div class="tc-note"><b>${esc(steps[i].name)}</b> is a manual step. It has no request to change; while a case runs, you continue it from the table.</div>`;
     }
 
+    // ── Changes tab as one JSON document ─────────────────────
+    const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+    function deepEqual(a, b) {
+        if (a === b) return true;
+        if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((v, n) => deepEqual(v, b[n]));
+        if (isObj(a)) return isObj(b) && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => k in b && deepEqual(a[k], b[k]));
+        return false;
+    }
+    function setIn(root, dotted, value) {
+        const segs = String(dotted).split(".");
+        let node = root;
+        segs.slice(0, -1).forEach((seg, n) => {
+            const k = Array.isArray(node) ? Number(seg) : seg;
+            if (node[k] === null || typeof node[k] !== "object") node[k] = /^\d+$/.test(segs[n + 1]) ? [] : {};
+            node = node[k];
+        });
+        const last = segs[segs.length - 1];
+        node[Array.isArray(node) ? Number(last) : last] = value;
+    }
+    // The step's request as the case would send it: the flow's values with this case's changes on top.
+    function effectiveRequest(r, step) {
+        const defs = fieldDefs(step);
+        const query = {};
+        defs.filter(d => d.kind === "query").forEach(d => { query[d.name] = d.original; });
+        const payload = step.payload && typeof step.payload === "object" ? JSON.parse(JSON.stringify(step.payload)) : null;
+        const files = JSON.parse(JSON.stringify(step.files || {})), headers = { ...(step.headers || {}) };
+        Object.entries(r.changes[step.name] || {}).forEach(([key, text]) => {
+            if (!String(text).trim()) return;
+            const [kind, ...rest] = key.split(":");
+            const name = rest.join(":");
+            const value = cellValue(r, step.name, key, defs.find(d => d.kind === kind && d.name === name), text);
+            if (kind === "query") query[name] = value;
+            else if (kind === "files") files[name] = value;
+            else if (kind === "headers") headers[name] = value;
+            else if (payload) setIn(payload, name, value);
+        });
+        const out = {};
+        if (Object.keys(query).length) out.query = query;
+        if (payload) out.payload = payload;
+        if (Object.keys(files).length) out.files = files;
+        if (Object.keys(headers).length) out.headers = headers;
+        return out;
+    }
+    // Turn the edited JSON back into per-field changes: every value that differs from the flow.
+    function changesFromJson(step, text) {
+        let doc;
+        try { doc = JSON.parse(text); } catch (e) { throw new Error("Not valid JSON yet: " + e.message); }
+        if (!isObj(doc)) throw new Error('Use one object with the sections "query", "payload", "files" and "headers".');
+        const bad = Object.keys(doc).filter(k => !KINDS.includes(k));
+        if (bad.length) throw new Error(`Unknown section ${bad.map(b => `"${b}"`).join(", ")}. Use ${KINDS.join(", ")}.`);
+        const defs = fieldDefs(step);
+        const found = [], removed = [];            // found: [kind, name, value]
+        const section = (kind) => {
+            if (doc[kind] === undefined) return null;
+            if (!isObj(doc[kind])) throw new Error(`"${kind}" must be an object of name: value.`);
+            return doc[kind];
+        };
+        const q = section("query");
+        if (q) {
+            const orig = {};
+            defs.filter(d => d.kind === "query").forEach(d => { orig[d.name] = d.original; });
+            Object.entries(q).forEach(([k, v]) => {
+                if (!(k in orig)) throw new Error(`This step has no query param "${k}" (it has: ${Object.keys(orig).join(", ") || "none"}).`);
+                if (v !== null && typeof v === "object") throw new Error(`Query "${k}" must be a single value.`);
+                if (display(v) !== orig[k]) found.push(["query", k, v]);
+            });
+            Object.keys(orig).forEach(k => { if (!(k in q)) removed.push("query." + k); });
+        }
+        const h = section("headers");
+        if (h) {
+            Object.entries(h).forEach(([k, v]) => {
+                if (typeof v !== "string" && typeof v !== "number") throw new Error(`Header "${k}" must be text.`);
+                if (!step.headers || String(step.headers[k]) !== String(v)) found.push(["headers", k, String(v)]);
+            });
+            Object.keys(step.headers || {}).forEach(k => { if (!(k in h)) removed.push("headers." + k); });
+        }
+        const f = section("files");
+        if (f) {
+            Object.entries(f).forEach(([k, v]) => {
+                if (typeof v !== "string" && !Array.isArray(v)) throw new Error(`File "${k}" must be a path or a list of paths.`);
+                if (!step.files || !deepEqual(step.files[k], v)) found.push(["files", k, v]);
+            });
+            Object.keys(step.files || {}).forEach(k => { if (!(k in f)) removed.push("files." + k); });
+        }
+        if (doc.payload !== undefined) {
+            if (!step.payload || typeof step.payload !== "object") throw new Error("This step has no payload in the flow, so there is nothing to change. Remove the payload section.");
+            const out = [];
+            (function walk(a, b, path) {
+                if (deepEqual(a, b)) return;
+                if (isObj(a) && isObj(b)) {
+                    Object.keys(b).forEach(k => (k in a) ? walk(a[k], b[k], path.concat(k)) : out.push([path.concat(k), b[k]]));
+                    Object.keys(a).forEach(k => { if (!(k in b)) removed.push(["payload"].concat(path, k).join(".")); });
+                } else if (Array.isArray(a) && Array.isArray(b) && a.length === b.length) {
+                    b.forEach((v, n) => walk(a[n], v, path.concat(n)));
+                } else if (!path.length) {
+                    throw new Error("The payload must keep its top-level shape (an object stays an object, a list keeps its length). Change values inside it.");
+                } else out.push([path, b]);
+            })(step.payload, doc.payload, []);
+            out.forEach(([path, value]) => {
+                const bad = path.find(seg => typeof seg === "string" && seg.includes("."));
+                if (bad) throw new Error(`The key "${bad}" has a dot in its name, which a case cannot address.`);
+                found.push(["payload", path.join("."), value]);
+            });
+        }
+        const cells = {}, exact = {};
+        found.forEach(([kind, name, value]) => {
+            const key = `${kind}:${name}`;
+            cells[key] = cellText(value);
+            exact[exactKey(step.name, key)] = { text: cells[key], value };
+        });
+        return { cells, exact, removed };
+    }
+    function requestJsonHtml(r, i) {
+        const step = steps[i];
+        return `<p class="tc-lead">The whole request of <b>${esc(step.name)}</b> as JSON, with <b>${esc(rowLabel(r))}</b>'s changes applied. Edit it freely: every value that differs from the flow becomes a change for this case.</p>
+            <textarea id="tc-json" class="rp-textarea tc-json-edit" spellcheck="false" autocomplete="off" aria-label="Request as JSON">${esc(JSON.stringify(effectiveRequest(r, step), null, 2))}</textarea>
+            <div id="tc-json-status" class="tc-json-status" role="status"></div>
+            <p class="tc-tip">You can change values and add keys. Removing a key does not remove it from the request: set it to <code>null</code> instead. Values keep the JSON type you type.</p>`;
+    }
     function changesHtml(r, i) {
         if (!canChange(i)) return lockedNote(i);
         const step = steps[i];
+        const toggle = `<label class="tc-switch"><input type="checkbox" id="tc-json-toggle" ${jsonMode ? "checked" : ""}><span class="tc-switch-ui" aria-hidden="true"></span>
+            <span><b>Edit as JSON</b><small>Edit the whole request of ${esc(step.name)} as one JSON document.</small></span></label>`;
+        if (jsonMode) return toggle + requestJsonHtml(r, i);
         const defs = fieldDefs(step);
         const cells = r.changes[step.name] || {};
         const known = new Set(defs.map(d => `${d.kind}:${d.name}`));
@@ -750,7 +916,7 @@
                 ${original !== "" ? `<div class="tc-fsrc">flow: <code>${esc(original.length > 80 ? original.slice(0, 79) + "…" : original)}</code></div>` : ""}
             </div>`;
         };
-        let html = `<p class="tc-lead">Type a value to send instead of the flow's value, for <b>${esc(rowLabel(r))}</b> only. An empty field keeps the flow's value.</p>`;
+        let html = `${toggle}<p class="tc-lead">Type a value to send instead of the flow's value, for <b>${esc(rowLabel(r))}</b> only. An empty field keeps the flow's value.</p>`;
         if (defs.length > 8) html += `<div class="env-search tc-fsearch"><svg class="icon icon-sm"><use href="#i-search"/></svg><input id="tc-fsearch" type="text" placeholder="Filter ${defs.length} fields" autocomplete="off" spellcheck="false"></div>`;
         if (!defs.length && !extra.length) html += '<div class="tc-note">This step has no query params, payload, files or headers in the flow. Add a field below.</div>';
         KINDS.forEach(kind => {
@@ -814,6 +980,30 @@
         const body = $("tc-drawer-body");
         const step = steps[i];
         if (drawer.tab === "changes" && canChange(i)) {
+            $("tc-json-toggle").addEventListener("change", (e) => { setJsonMode(e.target.checked); renderDrawer(); });
+        }
+        if (drawer.tab === "changes" && canChange(i) && jsonMode) {
+            const ta = $("tc-json"), status = $("tc-json-status");
+            const show = (text, kind) => { status.textContent = text; status.className = "tc-json-status" + (kind ? " is-" + kind : ""); };
+            const n0 = changeCount(r, step.name);
+            if (n0) show(`${n0} value${n0 === 1 ? "" : "s"} differ${n0 === 1 ? "s" : ""} from the flow.`);
+            ta.addEventListener("input", () => {
+                let res;
+                try { res = changesFromJson(step, ta.value); } catch (err) { show(err.message, "error"); return; }
+                r.exact ||= {};
+                const prefix = step.name + "\u0000";
+                Object.keys(r.exact).forEach(k => { if (k.startsWith(prefix)) delete r.exact[k]; });
+                Object.assign(r.exact, res.exact);
+                if (Object.keys(res.cells).length) r.changes[step.name] = res.cells; else delete r.changes[step.name];
+                refreshCell(r, i);
+                markDirty(r);
+                $("tc-tab-changes").textContent = changeCount(r, step.name) || "";
+                const n = Object.keys(res.cells).length;
+                if (res.removed.length) show(`${n} value${n === 1 ? "" : "s"} differ${n === 1 ? "s" : ""} from the flow. Removed keys still send the flow's value: ${res.removed.slice(0, 4).join(", ")}${res.removed.length > 4 ? ` +${res.removed.length - 4}` : ""}. Set them to null instead.`, "warn");
+                else show(n ? `${n} value${n === 1 ? "" : "s"} differ${n === 1 ? "s" : ""} from the flow.` : "Same as the flow: nothing changes for this case.");
+            });
+        }
+        if (drawer.tab === "changes" && canChange(i) && !jsonMode) {
             const setCell = (key, value) => {
                 const cells = (r.changes[step.name] ||= {});
                 if (String(value).trim() === "") delete cells[key]; else cells[key] = value;
@@ -1027,6 +1217,15 @@
         const body = (s.code > 0 || s.manual) ? ((previews[st.run.run_id] || [])[i] || "") : (s.error || "");
         return `<span class="tc-res-top">${head}${ms}</span>${body ? `<code class="tc-res-body${s.code > 0 || s.manual ? "" : " is-err"}">${esc(body)}</code>` : ""}`;
     }
+    // A step that did not go through (timeout, connection error, unexpected status) in a case that is not satisfied
+    // can be run again; the case then continues with the steps after it.
+    function canRetryCell(r, i) {
+        const v = batch && batch.view, g = gradeFor(r), st = runStateFor(r, i);
+        if (!v || v.stop_requested || !g || !st || !st.result || isSetup(i) || !st.run.can_retry) return false;
+        if (g.outcome === "PASS" || g.outcome === "PENDING") return false;
+        const s = st.result;
+        return !(s.ok || s.skipped || s.manual || s.stopped || s.not_selected);
+    }
     function renderResults() {
         const v = batch && batch.view;
         const shown = v ? rows.filter(r => gradeFor(r) && (filter === "all" || gradeFor(r).outcome.toLowerCase() === filter)) : [];
@@ -1051,7 +1250,7 @@
                     const st = runStateFor(r, i);
                     const code = st && st.result && st.result.code > 0 ? codeClass(st.result.code) : "";
                     return `<td class="tc-td tc-res-cell${isSetup(i) ? " is-setup" : ""}${r.graded === s.name ? " is-graded" : ""}${code ? " run-" + code : ""}" data-uid="${r.uid}" data-step="${i}"${r.graded === s.name ? ' title="This case is checked on this step"' : ""}>
-                        <button type="button" class="tc-res-btn" data-uid="${r.uid}" data-step="${i}" aria-label="${esc(rowLabel(r))}, ${esc(s.name)} response">${resCellHtml(r, i)}</button></td>`;
+                        <button type="button" class="tc-res-btn" data-uid="${r.uid}" data-step="${i}" aria-label="${esc(rowLabel(r))}, ${esc(s.name)} response">${resCellHtml(r, i)}</button>${canRetryCell(r, i) ? `<button type="button" class="tc-retry" data-uid="${r.uid}" data-step="${i}" title="Run ${esc(s.name)} again and continue from there" aria-label="Retry ${esc(rowLabel(r))} from ${esc(s.name)}"><svg class="icon icon-sm"><use href="#i-retry"/></svg>Retry</button>` : ""}</td>`;
                 }).join("")}</tr>`;
         }).join("");
         const html = `${head}<tbody>${body}</tbody>`;
@@ -1059,7 +1258,27 @@
         resHtml = html;
         resTable.innerHTML = html;
     }
+    async function retryStep(uid, i, btn) {
+        const r = findRow(uid), st = r && runStateFor(r, i);
+        if (!batch || !st) return;
+        btn.disabled = true;
+        try {
+            const res = await fetch(`/api/cases/${encodeURIComponent(batch.id)}/retry`, {
+                method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ run_id: st.run.run_id, step_index: i }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || "Could not retry this step");
+            toast(`Retrying ${rowLabel(r)} from ${steps[i].name}.`);
+            startPolling();
+        } catch (e) {
+            toast(e.message);
+            btn.disabled = false;
+            poll();
+        }
+    }
     resTable.addEventListener("click", (e) => {
+        const retry = e.target.closest(".tc-retry");
+        if (retry) { retryStep(Number(retry.dataset.uid), Number(retry.dataset.step), retry); return; }
         const btn = e.target.closest(".tc-res-btn");
         if (btn) { openDrawer(Number(btn.dataset.uid), Number(btn.dataset.step), "response"); return; }
         const id = e.target.closest(".tc-res-case .tc-id");
