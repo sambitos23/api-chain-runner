@@ -504,16 +504,22 @@ def _abort_run(run_id: str, runner: ChainRunner, filepath: str, idx: int, step_r
             run["results"].append(placeholder)
         _active_runners.pop(run_id, None)
         _manual_events.pop(run_id, None)
-        _retry_contexts[run_id] = {"runner": runner, "filepath": filepath}
+        _remember_retry_context(run_id, runner, filepath)
         _flow_stores[filepath] = dict(runner.store._data)
-        # Bound memory: drop the oldest retry contexts first.
-        while len(_retry_contexts) > _MAX_RETRY_CONTEXTS:
-            oldest = next(iter(_retry_contexts))
-            _retry_contexts.pop(oldest, None)
-            _cleanup_run_files(oldest)
-            stale = _active_runs.get(oldest)
-            if stale:
-                stale["retryable"] = False
+def _remember_retry_context(run_id: str, runner: ChainRunner, filepath: str, batch: bool = False) -> None:
+    """Keep *runner* so *run_id* can be resumed. Call with ``_run_lock`` held.
+
+    Flow-page runs are capped at ``_MAX_RETRY_CONTEXTS`` (oldest dropped first). Runs of a test-case batch are
+    exempt from that cap: they are dropped together with their batch (``_MAX_BATCHES``).
+    """
+    _retry_contexts[run_id] = {"runner": runner, "filepath": filepath, "batch": batch}
+    while sum(1 for c in _retry_contexts.values() if not c.get("batch")) > _MAX_RETRY_CONTEXTS:
+        oldest = next(k for k, c in _retry_contexts.items() if not c.get("batch"))
+        _retry_contexts.pop(oldest, None)
+        _cleanup_run_files(oldest)
+        stale = _active_runs.get(oldest)
+        if stale:
+            stale["retryable"] = False
 
 
 def _new_run_state() -> dict:
@@ -847,6 +853,7 @@ def _batch_worker(batch: dict, run: dict, gate: threading.Semaphore, setup_store
             st["status"] = "running"
             st["results"] = copy.deepcopy(setup_results)  # the shared setup's results head every run
         _run_chain_thread(run_id, filepath, batch["setup_count"], runner)
+        _keep_case_run_retryable(run_id, runner, filepath, batch["setup_count"])
     except Exception as exc:
         with _run_lock:
             st = _active_runs.get(run_id)
@@ -855,6 +862,22 @@ def _batch_worker(batch: dict, run: dict, gate: threading.Semaphore, setup_store
                 st["error"] = str(exc)
     finally:
         gate.release()
+def _step_failed(result: dict) -> bool:
+    """True for a step that ran and did not succeed (timeout, connection error, unexpected status)."""
+    return not (result.get("success") or result.get("skipped") or result.get("manual") or result.get("stopped")
+                or result.get("not_selected"))
+def _keep_case_run_retryable(run_id: str, runner: ChainRunner, filepath: str, setup_count: int) -> None:
+    """Remember the runner of a finished case run that has a failed step, so Retry can continue from it."""
+    with _run_lock:
+        st = _active_runs.get(run_id)
+        if not st or st["status"] not in ("completed", "aborted"):
+            return
+        if not any(_step_failed(r) for r in st["results"][setup_count:]):
+            return
+        _remember_retry_context(run_id, runner, filepath, batch=True)
+def _resume_case_run(run_id: str, filepath: str, idx: int, runner: ChainRunner, setup_count: int) -> None:
+    _run_chain_thread(run_id, filepath, idx, runner)
+    _keep_case_run_retryable(run_id, runner, filepath, setup_count)
 
 
 def _run_batch(batch: dict) -> None:
@@ -1069,9 +1092,11 @@ def _compact_step(result: dict) -> dict:
 def _batch_run_entry(batch: dict, label: str, run_id: str, case_ids: list, changes: str) -> dict:
     with _run_lock:
         st = copy.copy(_active_runs.get(run_id) or {})
+        can_retry = run_id in _retry_contexts and st.get("status") in ("completed", "aborted")
     waiting = bool(st.get("waiting_manual"))
     return {
         "label": label, "run_id": run_id, "status": st.get("status", "queued"), "case_ids": case_ids, "changes": changes,
+        "can_retry": can_retry,
         "steps_done": len(st.get("results", [])), "total_steps": batch["total_steps"],
         "error": st.get("error"), "retryable": bool(st.get("retryable")), "paused": bool(st.get("paused")),
         "waiting_manual": waiting,
@@ -1144,6 +1169,51 @@ def _batch_view(batch: dict) -> dict:
 def _get_batch(batch_id: str):
     with _run_lock:
         return _batches.get(batch_id)
+@app.route("/api/cases/<batch_id>/retry", methods=["POST"])
+def api_cases_retry(batch_id):
+    """Run one case's failed step again and carry on from there with the steps after it.
+
+    Body: ``{"run_id": ..., "step_index": N}``. The steps before N keep their results and their stored responses;
+    the failed step and every step after it run again, so the case is graded again when they finish.
+    """
+    if not _same_origin(request):
+        return jsonify({"error": "cross-origin requests are not allowed"}), 403
+    batch = _get_batch(batch_id)
+    if not batch:
+        return jsonify({"error": "That test run is no longer available"}), 404
+    data = request.get_json(silent=True)
+    run_id = data.get("run_id") if isinstance(data, dict) else None
+    idx = data.get("step_index") if isinstance(data, dict) else None
+    if not isinstance(run_id, str) or not isinstance(idx, int) or isinstance(idx, bool):
+        return jsonify({"error": "run_id and step_index required"}), 400
+    if run_id not in {r["run_id"] for r in batch["runs"]}:
+        return jsonify({"error": "that run is not part of this test run"}), 404
+    if batch["stop_requested"]:
+        return jsonify({"error": "The test run was stopped"}), 409
+    with _run_lock:
+        run = _active_runs.get(run_id)
+        ctx = _retry_contexts.get(run_id)
+        if not run or not ctx:
+            return jsonify({"error": "This case can no longer be retried. Run it again."}), 404
+        if run["status"] not in ("completed", "aborted"):
+            return jsonify({"error": "This case is still running"}), 409
+        results = run["results"]
+        if not batch["setup_count"] <= idx < len(results):
+            return jsonify({"error": "step_index is outside this case's steps"}), 400
+        if not _step_failed(results[idx]):
+            return jsonify({"error": "That step did not fail, so there is nothing to retry"}), 400
+        # Results line up one-to-one with steps, so keeping the first idx drops the failed result and everything after.
+        run["results"] = results[:idx]
+        run.update(status="running", error=None, retryable=False, failed_step_index=None, paused=False, current_step=idx, live=None)
+        _retry_contexts.pop(run_id, None)
+        _manual_events[run_id] = threading.Event()
+        runner = ctx["runner"]
+        if batch["paused"]:
+            runner.pause_controller._paused.set()
+        else:
+            runner.pause_controller._paused.clear()
+    threading.Thread(target=_resume_case_run, args=(run_id, ctx["filepath"], idx, runner, batch["setup_count"]), daemon=True).start()
+    return jsonify({"success": True, "run_id": run_id})
 
 
 @app.route("/api/cases/<batch_id>")
