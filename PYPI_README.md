@@ -494,7 +494,8 @@ api-chain-runner --ui flow/ --port 8080
 
 This opens a local web server at `http://127.0.0.1:5656` with:
 
-- **Dashboard** — a Drive-style view of your YAML chain files: click through folders, see files that sit outside any folder, and use the search bar (press `/`) to find a flow in any folder. The sidebar shows the same folder tree
+- **Dashboard** — a Drive-style view of your YAML chain files: click through folders, see files that sit outside any folder, and use the search bar (press `/`) to find a flow in any folder
+- **Sidebar** — the logo, then Overview (Dashboard, Requests), Help (Guide) and the current flow's pages and steps, with Environment and the theme toggle at the bottom. The button next to the logo (or `Shift + Cmd/Ctrl + S`) collapses it to a strip of icons; hover the logo to expand it again, and hover an icon to see its name
 - **Flow Visualization** — vertical flowchart with method badges, connector arrows, and status indicators
 - **Run from UI** — execute flows live with real-time pass/fail status and color-coded HTTP status codes
 - **Step Responses** — response table with status, duration, and resizable response body preview
@@ -511,6 +512,7 @@ This opens a local web server at `http://127.0.0.1:5656` with:
 - **Help Button and Guided Tour** — a **?** button at the bottom right of every page (it glows once on your first visit) opens a short About popup with the creator (Sambit Saha), a GitHub star link and a LinkedIn contact link. **Guided tour** spotlights every button on the current page and explains it, and on a flow page it opens the step drawer and the request panel to explain their buttons too
 - **Guide Page** — `/about` is a short built-in guide: quick start, YAML basics, step options, and what each dashboard and flow-page control does
 - **API or Manual Steps** — the Add Step drawer lets you pick an API request or a manual step
+- **Requests Page** — a separate Postman-style space (sidebar → **Requests**) for testing single APIs, saved in collections on your computer (`~/.api_chain_runner/`), with history and form-data file uploads
 - **Glass Design** — translucent glass panels over a soft blue background, tuned for both light and dark mode
 - **Full YAML Editor** — edit the raw YAML with save support
 - **Create New Flows** — create new chains from the dashboard with name, folder, and initial steps

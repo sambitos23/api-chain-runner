@@ -60,8 +60,8 @@
               text: "Each tile is a sub-folder of the current folder. Click one to open it. The number shows how many flows it holds." },
             { sel: ".flow-card:not(.search-only)", title: "Flow cards",
               text: "One card per YAML flow with its step count. Click a card to open the flow, see it as a chart and run it. A Docs chip appears when the flow has documentation." },
-            { sel: "#nav-tree", title: "Folder tree",
-              text: "The same folders and flows as a tree. Click a folder arrow to collapse or expand it, or click a flow to open it directly." },
+            { sel: "#sidebar-collapse", title: "Collapse the sidebar",
+              text: "Shrinks the sidebar to a narrow strip of icons, which gives the page more room. Hover an icon to see its name. Click again to expand it; the choice is remembered." },
         ].concat(COMMON_TAIL),
 
         flow: [

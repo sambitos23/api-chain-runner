@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Requests — API Chain Runner</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    {% include 'head_brand.html' %}
+</head>
+<body class="rq-page">
+    {% include 'icons.html' %}
+    <aside class="sidebar">
+        {% include 'sidebar_brand.html' %}
+        <nav class="sidebar-nav">
+            <div class="nav-section">
+                <span class="nav-label">Overview</span>
+                <a href="/" class="nav-item"><svg class="icon"><use href="#i-grid"/></svg> Dashboard</a>
+                <a href="/requests" class="nav-item active"><svg class="icon"><use href="#i-send"/></svg> Requests</a>
+            </div>
+            <div class="nav-section">
+                <span class="nav-label">Help</span>
+                <a href="/about" class="nav-item"><svg class="icon"><use href="#i-help"/></svg> Guide</a>
+            </div>
+        </nav>
+        {% include 'env_button.html' %}
+    </aside>
+    {% include 'env_modal.html' %}
+    {% include 'about_modal.html' %}
+
+    <main class="main-content dot-bg">
+        <div class="topbar">
+            <div class="breadcrumb">
+                <svg class="icon icon-sm"><use href="#i-send"/></svg>
+                <span>Requests</span>
+            </div>
+            <div class="topbar-actions">
+                <button class="btn btn-subtle" id="rq-new-collection" type="button">
+                    <svg class="icon icon-sm"><use href="#i-folder"/></svg> New collection
+                </button>
+                <button class="btn btn-subtle" id="rq-new-request" type="button">
+                    <svg class="icon icon-sm"><use href="#i-plus"/></svg> New request
+                </button>
+            </div>
+        </div>
+
+        <div class="page-content rq-content">
+            <header class="rq-hero">
+                <h1 class="rq-title">API Requests</h1>
+                <p class="rq-status"><span class="rq-live" id="rq-live" aria-live="polite"><span class="rq-live-dot" aria-hidden="true"></span><span id="rq-live-text">Ready</span></span><span class="rq-status-sep">/</span><span id="rq-summary">Loading collections…</span></p>
+            </header>
+
+            <div class="rq-layout">
+                <!-- 01 Collections and history -->
+                <section class="rq-tile rq-side" aria-labelledby="rq-side-title">
+                    <div class="rq-tile-head">
+                        <span class="rq-no">01</span><span id="rq-side-title">Collections</span>
+                    </div>
+                    <div class="rq-side-tabs" role="tablist">
+                        <button type="button" class="rq-side-tab active" data-side="collections" role="tab" aria-selected="true">Collections</button>
+                        <button type="button" class="rq-side-tab" data-side="history" role="tab" aria-selected="false">History</button>
+                    </div>
+                    <label class="rq-search">
+                        <svg class="icon icon-sm"><use href="#i-search"/></svg>
+                        <input type="search" id="rq-search" placeholder="Filter requests" autocomplete="off" aria-label="Filter requests">
+                    </label>
+                    <div id="rq-collections" class="rq-list" aria-live="polite"></div>
+                    <div id="rq-history" class="rq-list hidden" aria-live="polite"></div>
+                    <p class="rq-store-note" id="rq-store-note"></p>
+                </section>
+
+                <div class="rq-main">
+                    <!-- 02 Request -->
+                    <section class="rq-tile rq-request" aria-labelledby="rq-name">
+                        <div class="rq-tile-head">
+                            <span class="rq-no">02</span><span>Request</span>
+                            <span class="rq-where" id="rq-where">Not saved</span>
+                            <span class="rq-dirty hidden" id="rq-dirty" title="Unsaved changes">● Unsaved changes</span>
+                            <span class="rq-head-actions">
+                                <button type="button" class="rq-btn" id="rq-curl" title="Copy as cURL"><svg class="icon icon-sm"><use href="#i-terminal"/></svg><span>cURL</span></button>
+                                <button type="button" class="rq-btn" id="rq-duplicate" title="Save a copy in the same collection"><svg class="icon icon-sm"><use href="#i-copy"/></svg><span>Duplicate</span></button>
+                                <button type="button" class="rq-btn rq-btn-danger" id="rq-delete" title="Delete this saved request"><svg class="icon icon-sm"><use href="#i-trash"/></svg><span>Delete</span></button>
+                                <button type="button" class="btn btn-primary btn-sm" id="rq-save" title="Save (Ctrl/Cmd + S)"><svg class="icon icon-sm"><use href="#i-save"/></svg> Save</button>
+                            </span>
+                        </div>
+                        <input id="rq-name" class="rq-name" type="text" value="Untitled request" maxlength="120" aria-label="Request name" spellcheck="false">
+                        <div class="rq-urlbar">
+                            <select id="rq-method" class="rq-method" aria-label="HTTP method">
+                                <option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option>
+                                <option>DELETE</option><option>HEAD</option><option>OPTIONS</option>
+                            </select>
+                            <input id="rq-url" class="rq-url" type="text" placeholder="https://api.example.com/v1/items?limit=10" aria-label="Request URL" autocomplete="off" spellcheck="false">
+                            <button id="rq-send" type="button" class="rq-send" title="Send (Ctrl/Cmd + Enter)">
+                                <svg class="icon icon-sm"><use href="#i-play"/></svg><span id="rq-send-label">Send</span><kbd class="rq-kbd">⌘↵</kbd>
+                            </button>
+                        </div>
+                        <div class="rq-scope-row">
+                            <div class="rq-scope" id="rq-scope" aria-hidden="true"></div>
+                            <span class="rq-scope-label" id="rq-scope-label">Idle</span>
+                        </div>
+                        <p class="rq-hint">Use <code>${ENV:NAME}</code> for values from the environment.</p>
+                        <div class="rq-tabs" role="tablist" data-group="req">
+                            <button type="button" class="rq-tab active" data-tab="params">Params<span class="rq-count" id="rq-count-params"></span></button>
+                            <button type="button" class="rq-tab" data-tab="headers">Headers<span class="rq-count" id="rq-count-headers"></span></button>
+                            <button type="button" class="rq-tab" data-tab="body">Body<span class="rq-count" id="rq-count-body"></span></button>
+                        </div>
+                        <div class="rq-pane" data-pane="params"><div id="rq-params" class="rq-kv"></div></div>
+                        <div class="rq-pane hidden" data-pane="headers"><div id="rq-headers" class="rq-kv"></div></div>
+                        <div class="rq-pane hidden" data-pane="body">
+                            <div class="rq-seg" id="rq-body-modes" role="group" aria-label="Body type">
+                                <button type="button" class="rq-seg-btn" data-mode="none">None</button>
+                                <button type="button" class="rq-seg-btn" data-mode="json">JSON</button>
+                                <button type="button" class="rq-seg-btn" data-mode="form">Form-data</button>
+                                <button type="button" class="rq-seg-btn" data-mode="urlencoded">x-www-form-urlencoded</button>
+                                <button type="button" class="rq-btn rq-beautify" id="rq-beautify"><svg class="icon icon-sm"><use href="#i-braces"/></svg><span>Beautify</span></button>
+                            </div>
+                            <div class="rq-bodymode" data-bodymode="none"><p class="rq-empty">This request has no body.</p></div>
+                            <div class="rq-bodymode hidden" data-bodymode="json">
+                                <textarea id="rq-body" class="rq-textarea" spellcheck="false" placeholder='{ "key": "value" }' aria-label="JSON body"></textarea>
+                                <p class="rq-json-state" id="rq-json-state"></p>
+                            </div>
+                            <div class="rq-bodymode hidden" data-bodymode="fields">
+                                <div id="rq-fields" class="rq-kv"></div>
+                                <p class="rq-hint">Set a row to <b>File</b> to upload a file: choose one, or type a path on this computer. Picked files are not kept after a reload; typed paths are.</p>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- 03 Response: status, time and size sit in its header -->
+                    <section class="rq-tile rq-response" aria-label="Response">
+                        <div class="rq-tile-head">
+                            <span class="rq-no">03</span><span>Response</span>
+                            <span class="rq-metrics" aria-live="polite">
+                                <span class="rq-metric"><span class="rq-metric-label">Status</span><span class="rq-dots is-empty" id="rq-stat-status">—</span><span class="rq-metric-sub" id="rq-stat-status-text"></span></span>
+                                <span class="rq-metric"><span class="rq-metric-label">Time</span><span class="rq-dots is-empty" id="rq-stat-time">—</span><span class="rq-metric-sub" id="rq-stat-time-unit">ms</span></span>
+                                <span class="rq-metric"><span class="rq-metric-label">Size</span><span class="rq-dots is-empty" id="rq-stat-size">—</span><span class="rq-metric-sub" id="rq-stat-size-unit">B</span></span>
+                            </span>
+                            <span class="rq-head-actions">
+                                <button type="button" class="rq-btn" id="rq-wrap" title="Toggle line wrapping"><svg class="icon icon-sm"><use href="#i-wrap"/></svg><span>Wrap</span></button>
+                                <button type="button" class="rq-btn" id="rq-copy" title="Copy response body"><svg class="icon icon-sm"><use href="#i-copy"/></svg><span>Copy</span></button>
+                            </span>
+                        </div>
+                        <div class="rq-tabs" role="tablist" data-group="resp">
+                            <button type="button" class="rq-tab active" data-tab="resp-body">Body</button>
+                            <button type="button" class="rq-tab" data-tab="resp-headers">Headers<span class="rq-count" id="rq-count-resp-headers"></span></button>
+                            <span class="rq-resolved" id="rq-resolved"></span>
+                        </div>
+                        <div class="rq-pane" data-pane="resp-body"><pre id="rq-response" class="rq-response-body"><div class="rq-await"><span class="rq-dots rq-await-text">Awaiting response</span><span class="rq-await-sub">Press Send or <kbd>⌘</kbd> <kbd>↵</kbd></span></div></pre></div>
+                        <div class="rq-pane hidden" data-pane="resp-headers"><div id="rq-resp-headers" class="rq-resp-headers"></div></div>
+                    </section>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- Small dialog: name prompts, picking a collection, confirmations -->
+    <div id="rq-dialog" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="rq-dialog-title">
+        <div class="modal-panel rq-dialog-panel">
+            <div class="modal-header">
+                <h3 id="rq-dialog-title"></h3>
+                <button type="button" class="btn-icon-only" id="rq-dialog-close" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button>
+            </div>
+            <div class="modal-body" id="rq-dialog-body"></div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-ghost btn-sm" id="rq-dialog-cancel">Cancel</button>
+                <button type="button" class="btn btn-primary btn-sm" id="rq-dialog-ok">OK</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="rq-toast" class="rq-toast hidden" role="status" aria-live="polite"></div>
+    <script src="{{ url_for('static', filename='theme.js') }}"></script>
+    <script src="{{ url_for('static', filename='sidebar.js') }}"></script>
+    <script src="{{ url_for('static', filename='env.js') }}"></script>
+    <script src="{{ url_for('static', filename='about.js') }}"></script>
+    <script src="{{ url_for('static', filename='requests.js') }}"></script>
+</body>
+</html>

@@ -5,24 +5,21 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Test cases · {{ chain.name }} — API Chain Runner</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    {% include 'head_brand.html' %}
 </head>
 <body class="tc-body">
     {% include 'icons.html' %}
     <aside class="sidebar">
-        <div class="sidebar-header">
-            <div class="logo">
-                <svg class="icon icon-logo"><use href="#i-chain"/></svg>
-                <span class="logo-text">Chain Runner</span>
-            </div>
-            <button class="theme-toggle" id="theme-toggle" title="Toggle theme">
-                <span class="theme-icon-dark"><svg class="icon"><use href="#i-moon"/></svg></span>
-                <span class="theme-icon-light"><svg class="icon"><use href="#i-sun"/></svg></span>
-            </button>
-        </div>
+        {% include 'sidebar_brand.html' %}
         <nav class="sidebar-nav">
             <div class="nav-section">
-                <span class="nav-label">Navigation</span>
+                <span class="nav-label">Overview</span>
                 <a href="/" class="nav-item"><svg class="icon"><use href="#i-grid"/></svg> Dashboard</a>
+                <a href="/requests" class="nav-item"><svg class="icon"><use href="#i-send"/></svg> Requests</a>
+            </div>
+            <div class="nav-section">
+                <span class="nav-label">Help</span>
+                <a href="/about" class="nav-item"><svg class="icon"><use href="#i-help"/></svg> Guide</a>
             </div>
             <div class="nav-section">
                 <span class="nav-label">This Flow</span>

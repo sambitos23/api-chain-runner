@@ -71,6 +71,7 @@
                 <div class="step-name">${esc(step.name)}</div>
                 ${tags.length ? `<div class="step-tags">${tags.map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
             `;
+            node.style.setProperty("--i", i); // staggers the entrance animation
 
             row.appendChild(box);
             node.appendChild(row);
@@ -1946,6 +1947,7 @@
                 }
             } catch (err) {
                 clearInterval(pollTimer); pollTimer = null; runBtn.disabled = false;
+                clearDelayTimer();
                 currentRunId = null;
                 pauseBtn.classList.add("hidden");
                 resumeBtn.classList.add("hidden");
@@ -2219,7 +2221,62 @@
         }
         wrap.querySelector(".side-content").replaceChildren(pkBox);
     }
+    // ── Delay countdown on the waiting step's card ───────────
+    // The server publishes data.delay = {step_index, seconds, remaining} while a step waits out its delay.
+    // Between polls the ring and the number keep counting locally; a paused run freezes them.
+    const RING_C = 2 * Math.PI * 19;
+    let delayTimer = null;
+    function clearDelayTimer() {
+        if (!delayTimer) return;
+        clearInterval(delayTimer.tick);
+        delayTimer.el.remove();
+        delayTimer.box.classList.remove("has-delay-timer");
+        delayTimer = null;
+    }
+    function syncDelayTimer(data) {
+        const d = data && data.status === "running" ? data.delay : null;
+        const box = d && d.remaining > 0 && d.step_index === (data.results || []).length ? stepBoxes[d.step_index] : null;
+        if (!box) { clearDelayTimer(); return; }
+        if (!delayTimer || delayTimer.box !== box) {
+            clearDelayTimer();
+            const el = document.createElement("div");
+            el.className = "step-delay-timer";
+            el.setAttribute("role", "timer");
+            el.innerHTML = `<svg viewBox="0 0 46 46" aria-hidden="true"><circle class="step-delay-track" cx="23" cy="23" r="19"/>` +
+                `<circle class="step-delay-ring" cx="23" cy="23" r="19" stroke-dasharray="${RING_C}" stroke-dashoffset="0"/></svg>` +
+                `<span class="step-delay-num"></span><span class="step-delay-label">delay</span>`;
+            box.appendChild(el);
+            box.classList.add("has-delay-timer");
+            delayTimer = { box, el, shown: null, tick: setInterval(renderDelayTimer, 200) };
+        }
+        delayTimer.total = Math.max(Number(d.seconds) || 0, d.remaining);
+        delayTimer.remaining = d.remaining;
+        delayTimer.at = performance.now();
+        delayTimer.paused = !!data.paused;
+        renderDelayTimer();
+    }
+    function renderDelayTimer() {
+        const t = delayTimer;
+        if (!t) return;
+        const left = Math.max(0, t.remaining - (t.paused ? 0 : (performance.now() - t.at) / 1000));
+        const secs = Math.ceil(left);
+        const label = secs >= 60 ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}` : String(secs);
+        const num = t.el.querySelector(".step-delay-num");
+        if (t.shown !== label) {
+            num.textContent = label;
+            num.classList.remove("tick");
+            void num.offsetWidth; // restart the tick animation
+            num.classList.add("tick");
+            t.el.setAttribute("aria-label", `${secs} second${secs === 1 ? "" : "s"} until this step runs`);
+            t.shown = label;
+        }
+        t.el.classList.toggle("is-long", secs >= 60);
+        t.el.classList.toggle("is-paused", t.paused);
+        t.el.querySelector(".step-delay-ring").setAttribute("stroke-dashoffset", String(RING_C * (1 - left / (t.total || 1))));
+    }
+
     function updateStepStates(data, runId) {
+        syncDelayTimer(data);
         const results = data.results;
         stepBoxes.forEach((box, i) => {
             box.className = box.className.replace(/\bstate-\w+/g, "");

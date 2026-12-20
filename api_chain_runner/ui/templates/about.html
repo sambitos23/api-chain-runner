@@ -5,24 +5,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Guide — API Chain Runner</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    {% include 'head_brand.html' %}
 </head>
 <body>
     {% include 'icons.html' %}
     <aside class="sidebar">
-        <div class="sidebar-header">
-            <div class="logo">
-                <svg class="icon icon-logo"><use href="#i-chain"/></svg>
-                <span class="logo-text">Chain Runner</span>
-            </div>
-            <button class="theme-toggle" id="theme-toggle" title="Toggle theme">
-                <span class="theme-icon-dark"><svg class="icon"><use href="#i-moon"/></svg></span>
-                <span class="theme-icon-light"><svg class="icon"><use href="#i-sun"/></svg></span>
-            </button>
-        </div>
+        {% include 'sidebar_brand.html' %}
         <nav class="sidebar-nav">
             <div class="nav-section">
-                <span class="nav-label">Navigation</span>
+                <span class="nav-label">Overview</span>
                 <a href="/" class="nav-item"><svg class="icon"><use href="#i-grid"/></svg> Dashboard</a>
+                <a href="/requests" class="nav-item"><svg class="icon"><use href="#i-send"/></svg> Requests</a>
+            </div>
+            <div class="nav-section">
+                <span class="nav-label">Help</span>
                 <a href="/about" class="nav-item active"><svg class="icon"><use href="#i-help"/></svg> Guide</a>
             </div>
             <div class="nav-section">
@@ -147,7 +143,7 @@ chain:
                             <tr><td>Folders and flow cards</td><td>Browse your flows like a file drive. Click a card to open the flow.</td></tr>
                             <tr><td>Search (<kbd>/</kbd>)</td><td>Finds flows in every folder as you type. <kbd>Enter</kbd> opens the first match.</td></tr>
                             <tr><td>New Flow</td><td>Creates a YAML file with a name, optional folder and starter steps.</td></tr>
-                            <tr><td>Sidebar tree</td><td>The same folders and flows. Folder arrows collapse and expand.</td></tr>
+                            <tr><td>Sidebar</td><td>Dashboard, Requests and the Guide. The button next to the logo (or Shift+Cmd/Ctrl+S) collapses it to icons; hover the logo to get it back.</td></tr>
                             <tr><td>Theme toggle</td><td>Switches between dark and light mode.</td></tr>
                         </tbody>
                     </table>

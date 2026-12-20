@@ -1,20 +1,5 @@
-/* flow-search.js — dashboard search (Drive-style) and collapsible sidebar folders */
+/* flow-search.js — dashboard search (Drive-style) */
 (function () {
-    const STORE_KEY = "acr-collapsed-folders";
-
-    /* ── Sidebar folders: remember which ones are collapsed ── */
-    const groups = Array.from(document.querySelectorAll("details.nav-group[data-folder]"));
-    let collapsed;
-    try { collapsed = new Set(JSON.parse(localStorage.getItem(STORE_KEY) || "[]")); }
-    catch (e) { collapsed = new Set(); }
-    groups.forEach((g) => { g.open = !collapsed.has(g.dataset.folder); });
-    groups.forEach((g) => {
-        g.addEventListener("toggle", () => {
-            if (g.open) collapsed.delete(g.dataset.folder); else collapsed.add(g.dataset.folder);
-            try { localStorage.setItem(STORE_KEY, JSON.stringify(Array.from(collapsed))); } catch (e) { /* ignore */ }
-        });
-    });
-
     /* ── Dashboard search ──
      * With an empty query the page shows the current folder (folder chips + its files).
      * With a query it searches every flow in every folder and shows matching files only. */

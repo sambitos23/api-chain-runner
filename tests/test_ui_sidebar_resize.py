@@ -19,6 +19,10 @@ STATIC_ROOT = ROOT / "api_chain_runner/ui/static"
 SIDEBAR_JS = (STATIC_ROOT / "sidebar.js").read_text(encoding="utf-8")
 STYLE_CSS = (STATIC_ROOT / "style.css").read_text(encoding="utf-8")
 AFFECTED_TEMPLATES = ("index.html", "flow.html", "docs.html")
+# Pages whose sidebar lists a file (the dashboard sidebar no longer has the Flows tree).
+FILE_ITEM_TEMPLATES = ("flow.html", "docs.html")
+BRAND = (TEMPLATE_ROOT / "sidebar_brand.html").read_text(encoding="utf-8")
+FOOTER = (TEMPLATE_ROOT / "env_button.html").read_text(encoding="utf-8")
 
 
 @pytest.fixture(scope="module")
@@ -42,15 +46,17 @@ def test_fixed_sidebar_templates_have_file_item_contract_and_no_resize_affordanc
         assert "aria-valuemax" not in template, template_name
         assert "aria-valuenow" not in template, template_name
         assert 'role="separator"' not in template, template_name
-        assert "nav-file-item" in nav, template_name
-        assert 'data-file-name="{{ ' in nav, template_name
-        assert 'class="nav-file-name"' in nav, template_name
         assert "sidebar.js" in template, template_name
+        if template_name in FILE_ITEM_TEMPLATES:
+            assert "nav-file-item" in nav, template_name
+            assert 'data-file-name="{{ ' in nav, template_name
+            assert 'class="nav-file-name"' in nav, template_name
 
-    assert 'data-file-name="{{ flow.name }}"' in templates["index.html"]
+    # The dashboard sidebar has no Flows tree: the dashboard page itself lists the flows.
+    assert "nav-file-item" not in _sidebar_nav(templates["index.html"])
+    assert "nav-tree" not in templates["index.html"] and "nav_tree" not in templates["index.html"]
     assert 'data-file-name="{{ chain.name }}"' in templates["flow.html"]
     assert 'data-file-name="{{ flow_name }}"' in templates["docs.html"]
-    assert '<span class="nav-file-name">{{ flow.name }}</span>' in templates["index.html"]
     assert '<span class="nav-file-name">{{ chain.name }}</span>' in templates["flow.html"]
     assert '<span class="nav-file-name">{{ flow_name }}</span>' in templates["docs.html"]
 
@@ -176,6 +182,8 @@ def test_generated_file_names_require_exact_non_layout_disclosure(
     overflowing = rendered_width > available_width
 
     for template_name, template in templates.items():
+        if template_name not in FILE_ITEM_TEMPLATES:
+            continue
         assert 'class="nav-file-name"' in template, (template_name, raw_name)
         assert "data-file-name=" in template, (template_name, raw_name)
         assert "scrollWidth" in SIDEBAR_JS and "clientWidth" in SIDEBAR_JS
@@ -198,8 +206,8 @@ def test_preservation_navigation_targets_active_states_and_hierarchy(templates):
     expected = {
         "index.html": (
             ('href="/" class="nav-item active"', '#i-grid', "Dashboard"),
-            ('class="nav-folder"', '#i-folder', "{{ folder.name }}"),
-            ('href="/flow/{{ flow.path }}"', '#i-file', "{{ flow.name }}"),
+            ('href="/requests" class="nav-item"', '#i-send', "Requests"),
+            ('href="/about" class="nav-item"', '#i-help', "Guide"),
         ),
         "flow.html": (
             ('href="/" class="nav-item"', '#i-grid', "Dashboard"),
@@ -228,21 +236,26 @@ def test_preservation_navigation_targets_active_states_and_hierarchy(templates):
     assert "nav-section" in templates["index.html"]
     assert "nav-section" in templates["flow.html"]
     assert "nav-section" in templates["docs.html"]
-    assert "nav-group-body" in templates["index.html"]
-    assert 'class="nav-folder"' in templates["index.html"]
+    assert "nav-group-body" not in templates["index.html"]  # Flows tree removed from the sidebar
 
 
 def test_preservation_theme_and_script_contracts(templates):
     """**Validates: Requirements 3.2, 3.4**"""
     for template_name, template in templates.items():
         assert '<html lang="en" data-theme="dark">' in template, template_name
-        assert 'class="theme-toggle" id="theme-toggle"' in template, template_name
-        assert 'class="theme-icon-dark"' in template, template_name
-        assert 'class="theme-icon-light"' in template, template_name
+        # The brand header and the footer (with the theme toggle) are shared partials.
+        assert "{% include 'sidebar_brand.html' %}" in template, template_name
+        assert "{% include 'env_button.html' %}" in template, template_name
+        assert "{% include 'head_brand.html' %}" in template, template_name
         assert "url_for('static', filename='style.css')" in template, template_name
         assert "url_for('static', filename='theme.js')" in template, template_name
         assert "url_for('static', filename='sidebar.js')" in template, template_name
 
+    # The theme toggle sits in the sidebar footer, next to Environment.
+    assert 'class="theme-toggle" id="theme-toggle"' in FOOTER
+    assert 'class="theme-icon-dark"' in FOOTER and 'class="theme-icon-light"' in FOOTER
+    assert 'id="sidebar-collapse"' in BRAND and "#i-logo" in BRAND and "#i-sidebar" in BRAND
+    assert 'data-tip="Toggle sidebar"' in BRAND
     for selector in (
         '[data-theme="dark"]',
         '[data-theme="light"]',
@@ -262,7 +275,7 @@ def test_preservation_editor_and_unrelated_ui_source_contracts(templates):
         'href="/flow/{{ flow_path }}" class="nav-item"',
         'href="/flow/{{ flow_path }}/docs" class="nav-item"',
         'href="#" class="nav-item active"',
-        'id="theme-toggle"',
+        "{% include 'sidebar_brand.html' %}",
         'id="monaco-container"',
         'id="editor-save"',
     ):
@@ -313,13 +326,9 @@ def test_preservation_generated_name_matrix_keeps_navigation_and_layout_contract
     assert viewport in ("desktop", "700px", "480px")
 
     index = templates["index.html"]
-    assert 'href="/flow/{{ flow.path }}"' in index
-    assert 'class="nav-item nav-file-item' in index
-    assert 'data-file-name="{{ flow.name }}"' in index
-    assert '<span class="nav-file-name">{{ flow.name }}</span>' in index
-    assert "folder.name" in index
-    assert "nav-group-body" in index
-    assert "#i-file" in index
+    assert "window.location='/flow/{{ flow.path }}'" in index  # flow cards on the dashboard page
+    assert "folder.name" in index and "#i-file" in index
+    assert "nav-group-body" not in index
 
     flow = templates["flow.html"]
     docs = templates["docs.html"]
