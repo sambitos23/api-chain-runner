@@ -168,6 +168,16 @@ def test_eval_messages_attach_left_and_printed_values_attach_right():
     assert 'clipboard.writeText(rawValue)' in FLOW_JS
     assert 'keyValue.dataset.tooltip = "Copied";' in FLOW_JS
     assert 'keyValue._refreshTooltip();' in FLOW_JS
+
+
+def test_floating_tooltip_cannot_get_stuck_on_screen():
+    """After copying a value, the delayed "back to the value" refresh used to re-open the tooltip
+    after the pointer had left, and nothing ever closed it again."""
+    manual_js = (Path(__file__).resolve().parents[1] / "api_chain_runner/ui/static/manual_overlay.js").read_text()
+    assert "control._refreshTooltip = () => { if (engaged || tooltip) show(); };" in manual_js
+    assert 'window.addEventListener("scroll", closeActiveTooltip, true);' in manual_js
+    assert "if (!control.isConnected) return;" in manual_js
+    assert "closeActiveTooltip();" in manual_js.split("const show = () => {", 1)[1]  # only one at a time
     assert ".eval-side-connector" in STYLE_CSS
     assert ".eval-side-content" in STYLE_CSS
 

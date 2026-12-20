@@ -6,18 +6,46 @@
  */
 (function () {
     function esc(str) { const d = document.createElement("div"); d.textContent = str; return d.innerHTML; }
+    // Only one floating tooltip exists at a time. It closes on scroll, resize, a click elsewhere,
+    // or when its control loses hover/focus or is removed from the page (side panels are rebuilt while a run polls).
+    let activeTooltip = null;
+    function closeActiveTooltip() {
+        if (activeTooltip) activeTooltip.hide();
+    }
+    window.addEventListener("scroll", closeActiveTooltip, true);
+    window.addEventListener("resize", closeActiveTooltip);
+    window.addEventListener("blur", closeActiveTooltip);
+    document.addEventListener("pointerdown", (e) => {
+        if (activeTooltip && !activeTooltip.control.contains(e.target)) closeActiveTooltip();
+    }, true);
+
     function attachFloatingTooltip(control) {
         let tooltip = null;
+        let watch = null;
+        let engaged = false; // pointer over the control, or keyboard focus on it
 
         const hide = () => {
+            clearInterval(watch);
+            watch = null;
             if (tooltip) {
                 tooltip.remove();
                 tooltip = null;
             }
+            if (activeTooltip && activeTooltip.control === control) activeTooltip = null;
         };
 
         const show = () => {
             hide();
+            if (!control.isConnected) return;
+            closeActiveTooltip();
+            activeTooltip = { control, hide };
+            // mouseleave never fires for an element that was removed or covered, so check now and then.
+            watch = setInterval(() => {
+                if (!control.isConnected || !(control.matches(":hover") || control === document.activeElement)) {
+                    engaged = false;
+                    hide();
+                }
+            }, 250);
             tooltip = document.createElement("div");
             tooltip.className = "response-floating-tooltip";
             tooltip.textContent = control.dataset.tooltip || control.title || "";
@@ -39,11 +67,13 @@
             requestAnimationFrame(() => tooltip && tooltip.classList.add("visible"));
         };
 
-        control._refreshTooltip = show;
-        control.addEventListener("mouseenter", show);
-        control.addEventListener("mouseleave", hide);
-        control.addEventListener("focus", show);
-        control.addEventListener("blur", hide);
+        // Callers refresh the text (e.g. "Copied", then back to the value after a delay). Only redraw
+        // while the user is still on the control; a late refresh must never bring the tooltip back.
+        control._refreshTooltip = () => { if (engaged || tooltip) show(); };
+        control.addEventListener("mouseenter", () => { engaged = true; show(); });
+        control.addEventListener("mouseleave", () => { engaged = false; hide(); });
+        control.addEventListener("focus", () => { engaged = true; show(); });
+        control.addEventListener("blur", () => { engaged = false; hide(); });
     }
 
     // Shared bounded value renderer. The raw value is retained on the wrapper;

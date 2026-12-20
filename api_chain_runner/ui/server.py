@@ -13,6 +13,7 @@ import re
 import shutil
 import tempfile
 import threading
+import time
 import webbrowser
 from datetime import datetime
 from urllib.parse import quote, unquote, urlparse
@@ -31,6 +32,11 @@ app = Flask(
     template_folder=os.path.join(os.path.dirname(__file__), "templates"),
     static_folder=os.path.join(os.path.dirname(__file__), "static"),
 )
+
+# Requests page: single requests saved in collections, kept outside the flow directory.
+from api_chain_runner.ui.requests_space import bp as _requests_bp  # noqa: E402
+
+app.register_blueprint(_requests_bp)
 
 # Will be set by start_server()
 _flow_dir: str = "."
@@ -436,6 +442,33 @@ def _record_live_attempt(run_id: str, idx: int, step, result, attempt: int) -> N
             run["live"] = live
 
 
+def _set_run_delay(run_id: str, delay: dict | None) -> None:
+    with _run_lock:
+        run = _active_runs.get(run_id)
+        if run is not None:
+            run["delay"] = delay
+
+
+def _wait_step_delay(run_id: str, runner: ChainRunner, idx: int, seconds: float) -> None:
+    """Wait out a step's ``delay`` and publish the seconds left, so the flow card can count down.
+
+    Like ``executor._interruptible_sleep``: paused time does not count and a stop request ends the wait.
+    """
+    pc = runner.pause_controller
+    remaining = float(seconds)
+    try:
+        while remaining > 0:
+            _set_run_delay(run_id, {"step_index": idx, "seconds": seconds, "remaining": round(remaining, 2)})
+            pc.wait_if_paused()
+            if pc.stop_requested:
+                return
+            chunk = min(0.25, remaining)
+            time.sleep(chunk)
+            remaining -= chunk
+    finally:
+        _set_run_delay(run_id, None)
+
+
 def _finish_stopped(run_id: str, runner: ChainRunner, filepath: str, idx: int, step_result: dict | None) -> None:
     """End a run the user stopped. Keeps the results gathered so far as the report."""
     step = runner.steps[idx]
@@ -539,6 +572,7 @@ def _new_run_state() -> dict:
         "retryable": False,
         "failed_step_index": None,
         "live": None,
+        "delay": None,  # {"step_index", "seconds", "remaining"} while a step waits out its delay
     }
 
 
@@ -708,8 +742,7 @@ def _run_chain_thread_inner(
                     }
                 else:
                     if step.delay > 0:
-                        import time
-                        runner.executor._interruptible_sleep(step.delay)
+                        _wait_step_delay(run_id, runner, idx, step.delay)
                         if runner.pause_controller.stop_requested:
                             raise RunStopped()
 

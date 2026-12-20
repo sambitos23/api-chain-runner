@@ -1,0 +1,105 @@
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Cpath fill=%22%232f6ae0%22 d=%22M21.5 7H50a6.5 6.5 0 0 1 6.5 6.5v28.6a3 3 0 0 1-.8 2.1l-9.4 10.2a3 3 0 0 1-2.2 1H14a6.5 6.5 0 0 1-6.5-6.5V22.4a3 3 0 0 1 .8-2.1l11-12.3a3 3 0 0 1 2.2-1z%22/%3E%3Crect fill=%22%23f2f6ff%22 x=%2221.5%22 y=%2211.5%22 width=%2230.5%22 height=%2230%22 rx=%224.5%22 transform=%22rotate%28-4 36.75 26.5%29%22/%3E%3Cpath fill=%22%230d1326%22 d=%22M29.6 28.6c4.3 2.5 9.6 2.4 13.9-.5 1-.6 2.1.2 1.8 1.3-1.3 4.8-5.3 7.7-9.5 7.5-3.9-.2-6.9-3-7.8-7-.2-1 .7-1.8 1.6-1.3z%22/%3E%3Cellipse fill=%22%23ff8fab%22 cx=%2236%22 cy=%2233.6%22 rx=%223.1%22 ry=%221.9%22/%3E%3C/svg%3E">
+<script>
+    /* Sidebar collapse and sidebar tooltips.
+     * - The saved state is put on <html> before paint so the sidebar does not jump.
+     * - The toggle is #sidebar-collapse (and Shift+Cmd/Ctrl+S). When collapsed it sits on top of the logo
+     *   and shows on hover.
+     * - Tooltips: icon-only controls ([data-tip]) always show one; nav items show their name while collapsed. */
+    (function () {
+        var KEY = "acr-sidebar-collapsed", root = document.documentElement;
+        var MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+        var KBD = { sidebar: MAC ? ["\u21E7", "\u2318", "S"] : ["Ctrl", "Shift", "S"] };
+        try { if (localStorage.getItem(KEY) === "1") root.classList.add("sb-collapsed"); } catch (e) {}
+        var collapsed = function () { return root.classList.contains("sb-collapsed"); };
+        function sync() {
+            var btn = document.getElementById("sidebar-collapse");
+            if (btn) {
+                btn.setAttribute("aria-expanded", collapsed() ? "false" : "true");
+                btn.setAttribute("aria-label", collapsed() ? "Expand sidebar" : "Collapse sidebar");
+            }
+            hideTip();
+        }
+        function toggle() {
+            root.classList.toggle("sb-collapsed");
+            try { localStorage.setItem(KEY, collapsed() ? "1" : "0"); } catch (err) {}
+            sync();
+        }
+        document.addEventListener("click", function (e) {
+            if (e.target.closest && e.target.closest("#sidebar-collapse")) toggle();
+        });
+        /* Capture phase, so the page's own Cmd+S (save) handlers never see Shift+Cmd+S. */
+        document.addEventListener("keydown", function (e) {
+            if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && (e.key === "s" || e.key === "S")) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                toggle();
+            }
+        }, true);
+
+        var tip = null, tipFor = null;
+        function tipTarget(el) {
+            var t = el && el.closest && el.closest(".sidebar [data-tip], .sidebar .nav-item, .sidebar .env-btn");
+            if (!t) return null;
+            if (!t.hasAttribute("data-tip") && !collapsed()) return null; // labels are visible
+            return t;
+        }
+        function labelOf(t) {
+            if (t.dataset.tip) return t.dataset.tip;
+            var part = t.querySelector(".env-btn-label, .nav-file-name");
+            return (part || t).textContent.replace(/\s+/g, " ").trim();
+        }
+        function showTip(t) {
+            if (!tip) {
+                tip = document.createElement("div");
+                tip.className = "sb-tip";
+                tip.setAttribute("role", "tooltip");
+                tip.id = "sb-tip";
+                document.body.appendChild(tip);
+            }
+            var keys = KBD[t.dataset.kbd];
+            tip.innerHTML = "";
+            var text = document.createElement("span");
+            text.textContent = labelOf(t);
+            tip.appendChild(text);
+            if (keys) {
+                var k = document.createElement("kbd");
+                k.className = "sb-tip-kbd";
+                keys.forEach(function (key) { var s = document.createElement("span"); s.textContent = key; k.appendChild(s); });
+                tip.appendChild(k);
+            }
+            if (t.title) { t.dataset.stashTitle = t.title; t.removeAttribute("title"); } // no second, native tooltip
+            t.setAttribute("aria-describedby", "sb-tip");
+            var r = t.getBoundingClientRect();
+            tip.style.left = Math.round(r.right + 12) + "px";
+            tip.style.top = Math.round(r.top + r.height / 2) + "px";
+            tip.classList.add("is-on");
+            tipFor = t;
+        }
+        function hideTip() {
+            if (tip) tip.classList.remove("is-on");
+            if (tipFor) {
+                if (tipFor.dataset.stashTitle) { tipFor.title = tipFor.dataset.stashTitle; delete tipFor.dataset.stashTitle; }
+                tipFor.removeAttribute("aria-describedby");
+            }
+            tipFor = null;
+        }
+        document.addEventListener("mouseover", function (e) {
+            var t = tipTarget(e.target);
+            if (t === tipFor) return;
+            if (t) showTip(t); else hideTip();
+        });
+        document.addEventListener("focusin", function (e) { var t = tipTarget(e.target); if (t) showTip(t); else hideTip(); });
+        document.addEventListener("focusout", hideTip);
+        document.addEventListener("scroll", hideTip, true);
+        document.addEventListener("keydown", function (e) { if (e.key === "Escape") hideTip(); });
+        document.addEventListener("DOMContentLoaded", function () {
+            /* Icon-only controls get their tooltip text from their native title. */
+            document.querySelectorAll(".sidebar .theme-toggle[title]").forEach(function (b) {
+                b.dataset.tip = b.title;
+                b.setAttribute("aria-label", b.title);
+                b.removeAttribute("title");
+            });
+            sync();
+        });
+    })();
+</script>

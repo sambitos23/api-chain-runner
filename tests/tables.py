@@ -20,6 +20,14 @@ def check_table(rows, check):
     assert not failed, f"{len(failed)} of {len(rows)} rows failed:\n" + "\n".join(failed)
 
 
+def _is_param(row) -> bool:
+    try:
+        from _pytest.mark.structures import ParameterSet
+    except ImportError:  # pragma: no cover - very old or very new pytest
+        return type(row).__name__ == "ParameterSet"
+    return isinstance(row, ParameterSet)
+
+
 def rows_as_one_test(argnames, argvalues, **_ignored):
     """Like ``pytest.mark.parametrize``, but all rows run inside one test (same arguments, same fixtures).
 
@@ -27,7 +35,15 @@ def rows_as_one_test(argnames, argvalues, **_ignored):
     so use it for rules whose rows do not depend on a clean slate (rejecting bad input, round trips, and so on).
     """
     names = [n.strip() for n in argnames.split(",")] if isinstance(argnames, str) else list(argnames)
-    rows = [getattr(r, "values", r) for r in argvalues]                    # accept pytest.param(...) rows
+    # Same rules as pytest.mark.parametrize: with one name each row IS the value (a dict or a list stays whole);
+    # with several names each row is a tuple of values. pytest.param(...) rows carry their values in `.values`.
+    # Check for a real ParameterSet: a plain dict also has a `.values` attribute (the method).
+    def unwrap(row):
+        if _is_param(row):
+            return row.values[0] if len(names) == 1 else tuple(row.values)
+        return row if len(names) == 1 else tuple(row)
+
+    rows = [unwrap(r) for r in argvalues]
 
     def decorate(fn):
         signature = inspect.signature(fn)
@@ -37,7 +53,7 @@ def rows_as_one_test(argnames, argvalues, **_ignored):
         def wrapper(*args, **kwargs):
             failed = []
             for row in rows:
-                values = tuple(row) if len(names) > 1 else (row[0] if isinstance(row, (tuple, list)) and len(row) == 1 else row,)
+                values = row if len(names) > 1 else (row,)
                 try:
                     fn(*args, **kwargs, **dict(zip(names, values)))
                 except Exception as exc:  # noqa: BLE001 - report the row, whatever went wrong

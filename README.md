@@ -693,7 +693,8 @@ python -m api_chain_runner --ui flow/ --port 8080
 
 This opens a local web server at `http://127.0.0.1:5656` with:
 
-- **Dashboard** — a Drive-style view of your YAML chain files: click through folders, see files that sit outside any folder, and use the search bar (press `/`) to find a flow in any folder. The sidebar shows the same folder tree
+- **Dashboard** — a Drive-style view of your YAML chain files: click through folders, see files that sit outside any folder, and use the search bar (press `/`) to find a flow in any folder
+- **Sidebar** — the logo, then Overview (Dashboard, Requests), Help (Guide) and the current flow's pages and steps, with Environment and the theme toggle at the bottom. The sidebar button next to the logo (or `Shift + Cmd/Ctrl + S`) collapses it to a narrow strip of icons; the choice is remembered. When collapsed, hover the logo to get the button back, and hover any icon to see its name. The logo is also the browser tab icon
 - **Flow Visualization** — each chain is rendered as a vertical flowchart with step boxes, method badges (GET/POST/PUT/DELETE), and connector arrows
 - **Run from UI** — click "Run Chain" to execute the flow live; each step lights up with pass/fail status and HTTP status codes color-coded (green for 2xx, orange for 4xx, red for 5xx)
 - **Step Responses** — after a run, a response table shows every step's status code, duration, and response body with resizable preview
@@ -704,6 +705,7 @@ This opens a local web server at `http://127.0.0.1:5656` with:
 - **Add Step on Hover** — hover any step card to insert a new step right after it (API request or manual step)
 - **Step List in the Sidebar** — every step of the open flow is listed with its method; click one to jump to it and open the request panel
 - **Request Panel** — a Postman-style window that sends just one step: edit the method, URL, params, headers and body (JSON, form-data with file uploads, or urlencoded), then see the response with highlighted JSON, status, time, size and headers
+- **Requests Page** — a separate Postman-style space (sidebar → **Requests**) for testing single APIs that are not part of any flow, saved in collections on your computer
 - **Stop a Run** — a **Stop** button ends the run at the current step (even mid-polling or on a manual step) and shows the report of everything that ran so far, ready to export
 - **Live Print Keys** — while a polling step is running, its `print_keys` appear next to the step and refresh after every polling attempt, so you can watch values change before the step finishes
 - **Environment Variables Editor** — an **Environment** button at the bottom of the sidebar opens a popup to view, add, edit and delete the variables in your `.env` file
@@ -759,6 +761,21 @@ Click a step in the sidebar's **Steps** list to open a Postman-style request pan
 - `${ENV:NAME}` placeholders are substituted before sending. `${step.key}` references resolve from the last run of the flow, or from earlier sends in the panel. If one can't be resolved, the panel says so instead of sending, so run the chain first or type a literal value.
 - Unique fields (for example email or PAN) are regenerated on every send.
 
+#### Requests page (single APIs in collections)
+
+**Requests** in the sidebar (`/requests`) is a space for trying out any API on its own, like Postman. It is separate from flows: nothing here reads or changes your flow files.
+
+- **Collections:** group saved requests in collections. Create, rename and delete collections from the list; hover a collection for its buttons. Filter by name, URL or method.
+- **Request:** name, method, URL and **Send** (`Ctrl/Cmd + Enter`). **Params** stay in sync with the URL, **Headers** have an on/off checkbox per row, and **Body** can be None, JSON (validity check and **Beautify**), Form-data or x-www-form-urlencoded.
+- **File uploads:** in Form-data, set a row to **File**, then **Choose file** or type a path on this computer. A typed path is saved with the request. A picked file is not kept after a reload, so the row asks you to choose it again.
+- **Save** (`Ctrl/Cmd + S`) updates a saved request, or asks for a name and a collection (or a new one) the first time. **Duplicate** and **Delete** work on the open request, and **cURL** copies it as a command.
+- **Response:** status, time and size in the response header, then the body (highlighted JSON, Wrap, Copy) and headers.
+- **Signal trace:** a dotted line under the URL bar waves while a request is sending, then shows a heartbeat. The further right the spike, the slower the response (up to 2 s).
+- **Status lights:** each saved request shows a dot with the result of its last send: green for 2xx, orange for 4xx, red for 5xx or no response, grey if not sent yet.
+- **History:** the last 50 sends. Click one to open it as a new, unsaved request. **Clear history** removes them.
+- `${ENV:NAME}` values come from your environment and `.env` files. If one is not set, the page says which one instead of sending. References to flow steps (`${step.key}`) are not available here.
+- **Storage:** collections are YAML files in `~/.api_chain_runner/collections/` and history is `~/.api_chain_runner/history.json`. Set `ACR_REQUESTS_DIR` to use another folder. Values you type, such as tokens in headers, are saved as typed, so prefer `${ENV:NAME}` for secrets.
+
 #### Environment variables editor
 
 The **Environment** button at the bottom of the sidebar opens a popup for your `.env` file. It is available on every page.
@@ -801,7 +818,7 @@ YAML Config → ChainRunner (orchestrator)
 | `models.py` | Data classes (`StepDefinition`, `StepResult`, `ChainResult`, etc.) and validation |
 | `cases.py` | Test cases: loads `*.cases.yaml`, applies per-case changes, plans parallel runs, grades expected status/body, and powers `--cases` |
 | `net.py` | IPv4-first connection ordering for `requests`, so unroutable IPv6 addresses do not stall requests |
-| `ui/` | Flask web UI: `server.py` (API and run engine), `templates/`, and `static/` (flow, request panel, environment editor, styles) |
+| `ui/` | Flask web UI: `server.py` (API and run engine), `requests_space.py` (Requests page: collections, history, single sends), `templates/`, and `static/` (flow, request panel, Requests page, environment editor, styles) |
 
 ### Execution Flow
 
