@@ -1404,6 +1404,18 @@ def index():
 @app.route("/about")
 def about_page():
     return render_template("about.html")
+@app.route("/batch")
+def batch_page():
+    """Pick flows with check boxes and run them together, e.g. as a sanity check after a deploy."""
+    return render_template("batch.html")
+
+
+@app.route("/sanity")
+def sanity_redirect():
+    """The Batch page's earlier name; kept so old bookmarks still work."""
+    return redirect("/batch")
+
+
 @app.route("/flow/<path:flow_path>")
 def flow_view(flow_path):
     abs_path = os.path.join(_flow_dir, flow_path)
@@ -1781,15 +1793,31 @@ def api_run_chain():
     return jsonify({"run_id": run_id})
 
 
-@app.route("/api/run/<run_id>")
-def api_run_status(run_id):
+def _run_view(run_id: str, brief: bool = False) -> dict | None:
+    """The status record of a run. ``brief`` leaves out the response bodies, which can be large, for pages
+    that only show progress (Batch)."""
     with _run_lock:
         run = _active_runs.get(run_id)
         if run and run_id in _active_runners:
             run["paused"] = _active_runners[run_id].pause_controller._paused.is_set()
+        if run and brief:
+            run = {**run, "live": None, "results": [{k: v for k, v in r.items() if k != "response_body"} for r in run["results"]]}
+    return run
+
+
+@app.route("/api/run/<run_id>")
+def api_run_status(run_id):
+    run = _run_view(run_id, bool(request.args.get("brief")))
     if not run:
         return jsonify({"error": "run not found"}), 404
     return jsonify(run)
+
+
+@app.route("/api/runs")
+def api_runs_status():
+    """Several runs in one call: ``?ids=a,b,c`` gives ``{"runs": {id: brief status, or null if unknown}}``."""
+    ids = [i for i in request.args.get("ids", "").split(",") if i][:200]
+    return jsonify({"runs": {i: _run_view(i, True) for i in ids}})
 
 
 @app.route("/api/run/<run_id>/pause", methods=["POST"])
