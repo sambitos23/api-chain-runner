@@ -358,7 +358,14 @@
         els.history.classList.toggle("hidden", sideView !== "history");
         $("rq-side-title").textContent = sideView === "history" ? "History" : "Collections";
         els.search.placeholder = sideView === "history" ? "Filter history" : "Filter requests";
+        if (sideView === "history") refreshHistory();
     }));
+    // Re-read the history (it also changes from other tabs) so the list and its "x min ago" labels are current.
+    async function refreshHistory() {
+        try { history = (await api("GET", "/api/requests/history")).history || []; } catch (_) { /* keep the old list */ }
+        renderHistory();
+        renderCollections();
+    }
     els.search.addEventListener("input", () => { renderCollections(); renderHistory(); });
 
     const matches = (q, ...parts) => !q || parts.some((p) => String(p || "").toLowerCase().includes(q));
@@ -372,7 +379,7 @@
         const lastStatus = new Map();
         history.forEach((h) => {
             const key = `${h.request.method} ${h.request.url}`;
-            if (!lastStatus.has(key)) lastStatus.set(key, h.status_code || 0);
+            if (!lastStatus.has(key)) lastStatus.set(key, Math.max(0, h.status_code || 0));
         });
         const led = (r) => {
             const key = `${r.method} ${r.url}`;
@@ -419,7 +426,7 @@
         return `${Math.floor(s / 86400)}d ago`;
     }
     function statusClass(code) {
-        if (!code) return "s-err";
+        if (!(code > 0)) return "s-err";
         return code < 300 ? "s-2xx" : code < 400 ? "s-3xx" : code < 500 ? "s-4xx" : "s-5xx";
     }
     function renderHistory() {
@@ -430,7 +437,7 @@
             <button type="button" class="rq-item rq-hist" data-act="history" data-hist="${esc(h.id)}" title="${esc(h.request.url)}">
                 <span class="rq-m ${METHOD_CLASS(h.request.method)}">${esc(h.request.method)}</span>
                 <span class="rq-item-name">${esc(h.request.url.replace(/^https?:\/\//, "") || h.request.name)}</span>
-                <span class="rq-hist-meta"><span class="rq-code ${statusClass(h.status_code)}">${h.status_code || "ERR"}</span><span>${esc(timeAgo(h.at))}</span></span>
+                <span class="rq-hist-meta"><span class="rq-code ${statusClass(h.status_code)}" title="${esc(h.error || "")}">${h.status_code > 0 ? h.status_code : "ERR"}</span><span>${esc(timeAgo(h.at))}</span></span>
             </button>`).join("") + (items.length ? "" : `<p class="rq-col-empty">Nothing matches “${esc(q)}”.</p>`) +
             `<button type="button" class="rq-clear-history" data-act="clear-history"><svg class="icon icon-sm"><use href="#i-trash"/></svg> Clear history</button>`;
     }
@@ -659,11 +666,10 @@
             const data = await res.json().catch(() => ({ error: `Send failed (${res.status})` }));
             if (!res.ok) showResult({ status_code: 0, error: data.error, response_body: "", response_headers: {}, size_bytes: 0, duration_ms: null });
             else showResult(data);
-            try { history = (await api("GET", "/api/requests/history")).history || []; } catch (_) { /* keep the old list */ }
-            renderHistory();
-            renderCollections();
+            await refreshHistory();
         } catch (err) {
             showResult({ status_code: 0, error: err.message, response_body: "", response_headers: {}, size_bytes: 0, duration_ms: null });
+            await refreshHistory();
         } finally {
             sending = false;
             els.send.disabled = false;

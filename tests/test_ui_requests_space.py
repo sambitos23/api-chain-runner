@@ -239,7 +239,8 @@ def test_unset_env_variable_gets_a_clear_message(client, echo_url, monkeypatch):
         "method": "GET", "url": echo_url + "/x", "headers": [{"key": "Authorization", "value": "${ENV:RQ_NOT_SET_TOKEN}"}]})
     assert res.status_code == 400
     assert res.get_json()["error"].startswith("Environment variable not set: RQ_NOT_SET_TOKEN.")
-    assert client.get("/api/requests/history").get_json()["history"] == []  # nothing was sent
+    hist = client.get("/api/requests/history").get_json()["history"]  # the failed attempt is still listed
+    assert len(hist) == 1 and hist[0]["status_code"] == 0 and "RQ_NOT_SET_TOKEN" in hist[0]["error"]
 
 
 def test_failed_status_is_reported_not_raised(client, echo_url):

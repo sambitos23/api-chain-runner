@@ -363,7 +363,7 @@ def _send(spec: dict, uploads, tmp_dir: str) -> dict:
     body = result.response_body
     body_out = json.dumps(body, indent=2, default=str, ensure_ascii=False) if isinstance(body, (dict, list)) else str(body)
     return {
-        "status_code": result.status_code, "success": result.success, "duration_ms": round(result.duration_ms, 1),
+        "status_code": max(0, result.status_code or 0), "success": result.success, "duration_ms": round(result.duration_ms, 1),
         "error": result.error, "response_body": body_out, "response_headers": result.response_headers or {},
         "size_bytes": len(body_out.encode("utf-8")), "resolved_url": resolved_url,
     }
@@ -456,6 +456,23 @@ def api_clear_history():
     return jsonify({"success": True})
 
 
+def _record_send(spec, status_code: int, success: bool, duration_ms, error=None) -> None:
+    """Add one send to the history. It is a convenience, so a bad spec or a read-only home folder never fails the send."""
+    try:
+        entry = {
+            "id": _new_id("h"), "at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "status_code": status_code, "success": success, "duration_ms": duration_ms,
+            "request": _clean_request(spec),
+        }
+        if error:
+            entry["error"] = str(error)[:300]
+        add_history(entry)
+    except (OSError, StoreError):
+        pass
+def _record_failed_send(spec, error: str) -> None:
+    """A send that stopped before a response (unset variable, bad JSON, missing file) still shows in the history."""
+    if isinstance(spec, dict) and str(spec.get("url") or "").strip():
+        _record_send(spec, 0, False, None, error)
 @bp.route("/api/requests/send", methods=["POST"])
 def api_send():
     if (bad := _guard(allow_multipart=True)):
@@ -472,17 +489,13 @@ def api_send():
     try:
         out = send(spec, uploads)
     except StoreError as exc:
+        _record_failed_send(spec, str(exc))
         return _fail(exc)
     except ReferenceError as exc:
+        _record_failed_send(spec, str(exc))
         return jsonify({"error": str(exc), "unresolved_reference": True}), 400
     except Exception as exc:  # network errors, bad URLs
+        _record_failed_send(spec, str(exc))
         return jsonify({"error": str(exc)}), 400
-    try:
-        add_history({
-            "id": _new_id("h"), "at": datetime.now().astimezone().isoformat(timespec="seconds"),
-            "status_code": out["status_code"], "success": out["success"], "duration_ms": out["duration_ms"],
-            "request": _clean_request(spec),
-        })
-    except OSError:
-        pass  # history is a convenience; a read-only home folder must not fail the send
+    _record_send(spec, out["status_code"], out["success"], out["duration_ms"], out.get("error"))
     return jsonify(out)

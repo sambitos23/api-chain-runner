@@ -2473,7 +2473,7 @@
     function responseExportRows(results) {
         return results.map(result => [
             result.step_name || "",
-            result.status_code > 0 ? result.status_code : (result.skipped ? "SKIP" : "ERR"),
+            result.status_code > 0 ? result.status_code : (result.skipped ? "SKIP" : result.manual ? "—" : "ERR"),
             responseDisplayTime(result.executed_at),
             result.duration_ms > 0 ? `${result.duration_ms}ms` : "—",
             responseDisplayText(result),
@@ -2531,7 +2531,7 @@
         </tr></thead>`;
         const tbody = document.createElement("tbody");
         results.forEach(r => {
-            const sc = statusClass(r.status_code || -1);
+            const sc = r.manual && !(r.status_code > 0) ? "none" : statusClass(r.status_code || -1);   // a manual step has no HTTP status
             const tr = document.createElement("tr");
             const tdStep = document.createElement("td");
             tdStep.className = "col-step";
@@ -2541,6 +2541,7 @@
             const tdStatus = document.createElement("td");
             tdStatus.className = `col-status s-${sc}`;
             tdStatus.textContent = r.status_code > 0 ? r.status_code : (r.skipped ? "SKIP" : "ERR");
+            if (r.manual && !(r.status_code > 0)) tdStatus.textContent = "—";   // a manual step has no HTTP status
 
             const tdExecuted = document.createElement("td");
             tdExecuted.className = "col-executed";
@@ -2671,9 +2672,56 @@
         }
     });
 
+    // Printed-key and evaluation panels hang beside their step and are taller than the gap between two steps.
+    // Give a step with a panel enough height that its panel ends above the next step's panel.
+    function fitSidePanels() {
+        const nodes = [...document.querySelectorAll(".flow-canvas > .step-node")];
+        const need = nodes.map((node) => {
+            let h = 0;
+            node.querySelectorAll(".side-connector, .eval-side-connector").forEach((panel) => {
+                if (getComputedStyle(panel).position !== "absolute") return;   // stacked layout: the panel is in the flow
+                const content = panel.querySelector(".side-content, .eval-side-content");
+                const inner = content && content.firstElementChild;
+                if (inner) h = Math.max(h, Math.min(content.offsetHeight, inner.offsetHeight));
+            });
+            const next = node.nextElementSibling;
+            const arrow = next && next.classList.contains("step-arrow") ? next.offsetHeight : 0;
+            return h ? Math.ceil(h + 14 - arrow) : 0;
+        });
+        nodes.forEach((node, i) => {
+            const v = need[i] ? `${need[i]}px` : "";
+            if (node.style.minHeight !== v) node.style.minHeight = v;
+        });
+    }
+    (function watchSidePanels() {
+        const canvas = document.querySelector(".flow-canvas");
+        if (!canvas) return;
+        let queued = false;
+        new MutationObserver(() => {
+            if (queued) return;
+            queued = true;
+            requestAnimationFrame(() => { queued = false; fitSidePanels(); });
+        }).observe(canvas, { childList: true, subtree: true });
+        window.addEventListener("resize", fitSidePanels);
+    })();
     // ── Init ─────────────────────────────────────────────────
     renderFlow();
     renderSidebarSteps();
     const linked = new URLSearchParams(window.location.search);
     if (linked.get("batch")) attachBatch(linked.get("batch"), linked.get("run"));
+    else if (linked.get("attach")) attachRun(linked.get("attach"));
+    // ?attach=<run id>: follow a run that was started elsewhere (the Batch page), so it shows here as running.
+    async function attachRun(runId) {
+        try {
+            const res = await fetch(`/api/run/${encodeURIComponent(runId)}`);
+            if (!res.ok) return;
+            const data = await res.json();
+            currentRunId = runId;
+            runBtn.disabled = true;
+            runStatus.textContent = data.status === "running" ? "Running…" : "Loading results…";
+            runStatus.className = "run-status-badge running";
+            if (data.status === "running") { pauseBtn.classList.remove("hidden"); showStopButton(); }
+            pollRunStatus(runId);
+        } catch (_) { /* the flow opens as usual */ }
+    }
 })();
