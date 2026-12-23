@@ -14,5 +14,6 @@ recursive-exclude flow *
 recursive-exclude doc_file *
 recursive-exclude tests *
 recursive-exclude .kiro *
-exclude ARCHITECTURE.md
-exclude FROZENSET_EXPLANATION.md
+recursive-exclude video *
+# The landing page (GitHub Pages) is not part of the package
+prune docs

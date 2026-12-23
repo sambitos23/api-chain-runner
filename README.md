@@ -1,44 +1,239 @@
-# API Chain Runner
+<p align="center">
+  <a href="https://api-chain-runner.vercel.app/"><img src="https://api-chain-runner.vercel.app/og.png" alt="API Chain Runner: chain your APIs, let Runner do the clicking" width="820"></a>
+</p>
 
-A powerful Python CLI tool for executing chained API calls defined in YAML. Each step can reference responses from previous steps, generate unique test data, upload files, poll for expected values, retry on failures, and add delays between steps — all logged to CSV or Excel with IST timestamps.
+<h1 align="center">API Chain Runner</h1>
 
-Perfect for API testing, integration testing, workflow automation, and complex multi-step API scenarios.
+<p align="center">
+  <b>Chain REST API calls in YAML. Run them from the CLI or a web UI.</b><br>
+  API workflow testing with step-to-step references, retries, polling, OTP steps, test cases and batch runs.
+</p>
 
-## Quick Start
+<p align="center">
+  <a href="https://pypi.org/project/api-chain-runner/"><img src="https://img.shields.io/pypi/v/api-chain-runner?color=2f62e0&label=PyPI" alt="PyPI version"></a>
+  <a href="https://pepy.tech/projects/api-chain-runner"><img src="https://static.pepy.tech/badge/api-chain-runner" alt="Downloads"></a>
+  <a href="https://pypi.org/project/api-chain-runner/"><img src="https://img.shields.io/pypi/pyversions/api-chain-runner?color=2f62e0" alt="Python 3.10+"></a>
+  <a href="https://pypi.org/project/api-chain-runner/"><img src="https://img.shields.io/badge/license-MIT-2f62e0" alt="MIT licence"></a>
+  <a href="https://github.com/sambitos23/api-chain-runner"><img src="https://img.shields.io/github/stars/sambitos23/api-chain-runner?style=flat&color=2f62e0" alt="GitHub stars"></a>
+</p>
+
+<p align="center">
+  <a href="https://api-chain-runner.vercel.app/"><b>Website</b></a> ·
+  <a href="https://api-chain-runner.vercel.app/#playground">Playground</a> ·
+  <a href="https://api-chain-runner.vercel.app/#film">57-second film</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#documentation">Docs</a>
+</p>
+
+---
+
+Write each API call once in a YAML file. API Chain Runner runs them in order and lets every step use earlier responses (`${auth.token}`, `${create-order.order_id}`). Run a flow from the terminal, or open the **web UI** to see it as a flowchart, edit steps, click **Run Chain** and watch each step light up.
+
+<p align="center">
+  <img src="https://api-chain-runner.vercel.app/assets/ui/run-polling-1.webp" alt="The web UI running a checkout flow: steps light up, a polling step shows live values" width="820">
+</p>
+
+## Why API Chain Runner
+
+| Feature | What it does |
+| --- | --- |
+| 🔗 **Chained requests** | Pass tokens, IDs and any response value from step to step with `${step.key}`. |
+| 🖥️ **CLI and web UI** | The same YAML runs in CI from the terminal, or in a local web UI with a flowchart, a Postman-style request panel and live results. |
+| 🔁 **Retry and polling** | Timeouts and 5xx errors are retried. Poll a step until `status` is `APPROVED`. |
+| 🔀 **Conditions** | Run a step only when an earlier response matches (`equals`, `contains`, `greater_than`…). |
+| ✋ **Manual steps** | Pause for a human: show instructions and links, ask for an OTP, carry on with it. |
+| 🧪 **Test cases** | One flow, many scenarios with different payloads, graded PASS / FAIL. Exits non-zero on failure. |
+| 📦 **Batch runs** | Tick several flows and run them together for a quick sanity check. |
+| 🔐 **`.env` secrets** | `${ENV:NAME}` everywhere, auto-loaded `.env`, an editor with masked values. |
+| 🎲 **Fresh test data** | Unique email, PAN, mobile and Udyam numbers on every run, or your own generators. |
+| 📊 **Reports** | Every request and response in CSV or Excel, with IST timestamps. |
+
+## Install
+
+Needs **Python 3.10 or newer**. Install it into a virtual environment:
 
 ```bash
-# 1. Clone the repo and set up a virtual environment
-python -m venv .venv
+# macOS / Linux
+python3 -m venv .venv
 source .venv/bin/activate
-
-# 2. Install dependencies
-pip install -r requirements.txt
-
-# 3. Run a chain
-python -m api_chain_runner example_chain.yaml
+pip install api-chain-runner
 ```
 
-## CLI Usage
+```powershell
+# Windows
+py -m venv .venv
+.venv\Scripts\activate
+pip install api-chain-runner
+```
+
+Or install it as a global command with [pipx](https://pipx.pypa.io/) or [uv](https://docs.astral.sh/uv/):
 
 ```bash
-# Default output: <config_name>_results.csv
-python -m api_chain_runner my_chain.yaml
-
-# Custom output path
-python -m api_chain_runner my_chain.yaml -o output/results.csv
-
-# Excel output
-python -m api_chain_runner my_chain.yaml -o results.xlsx -f xlsx
-
-# Launch web UI
-python -m api_chain_runner --ui flow/
-
-# Custom env file
-python -m api_chain_runner my_chain.yaml -e production.env
-
-# Check version
-python -m api_chain_runner --version
+pipx install api-chain-runner
+uv tool install api-chain-runner
 ```
+
+<details>
+<summary><b>Install failed?</b></summary>
+
+| Error | Fix |
+| --- | --- |
+| `No matching distribution found for api-chain-runner` | Your `python3` is older than 3.10 (macOS ships 3.9). Install a newer Python (`brew install python@3.12` or [python.org](https://www.python.org/downloads/)) and create the venv with it: `python3.12 -m venv .venv`. |
+| `error: externally-managed-environment` | Your system Python (Homebrew, Ubuntu, Debian) blocks global installs. Use the virtual environment above, or `pipx`. |
+| `command not found: api-chain-runner` | Activate the venv again in each new terminal: `source .venv/bin/activate` (Windows: `.venv\Scripts\activate`). |
+
+</details>
+
+### Too lazy to type? Let your AI agent install it
+
+Paste this into Claude Code, OpenAI Codex, Cursor, Kiro, GitHub Copilot's agent mode or Gemini CLI:
+
+<details>
+<summary><b>Show the prompt</b></summary>
+
+```text
+Install the Python package "api-chain-runner" (https://pypi.org/project/api-chain-runner/) on my computer and show me that it works.
+
+1. Check that Python 3.10 or newer is available (python3 --version, or py --version on Windows). If it is older or missing, tell me how to install a newer Python for my OS and stop.
+2. Create a folder named api-chain-runner-demo, make a virtual environment in it (.venv) with that Python, activate it, and run: pip install api-chain-runner. Do not install into the system Python.
+3. Check the install with: api-chain-runner --version
+4. Create demo.yaml in that folder with this chain:
+
+chain:
+  - name: get-user
+    url: "https://jsonplaceholder.typicode.com/users/1"
+    method: GET
+    print_keys: [name, email]
+  - name: get-posts
+    url: "https://jsonplaceholder.typicode.com/posts?userId=${get-user.id}"
+    method: GET
+  - name: create-post
+    url: "https://jsonplaceholder.typicode.com/posts"
+    method: POST
+    headers:
+      Content-Type: "application/json"
+    payload:
+      userId: "${get-user.id}"
+      title: "Hello from API Chain Runner"
+    print_keys: [id]
+
+5. Run it with: api-chain-runner demo.yaml, and show me the summary and where the results CSV was saved.
+6. Start the web UI in the background with: api-chain-runner --ui . and give me the link (http://127.0.0.1:5656).
+7. Finish by telling me the commands to activate the virtual environment again in a new terminal.
+```
+
+</details>
+
+## Quick start
+
+**1. Write a flow** (`demo.yaml`). This one works as-is against a free test API:
+
+```yaml
+chain:
+  - name: get-user
+    url: "https://jsonplaceholder.typicode.com/users/1"
+    method: GET
+    print_keys: [name, email]
+
+  - name: get-posts
+    url: "https://jsonplaceholder.typicode.com/posts?userId=${get-user.id}"
+    method: GET
+
+  - name: create-post
+    url: "https://jsonplaceholder.typicode.com/posts"
+    method: POST
+    headers:
+      Content-Type: "application/json"
+    payload:
+      userId: "${get-user.id}"
+      title: "Hello from API Chain Runner"
+    print_keys: [id]
+```
+
+**2. Run it in the terminal:**
+
+```bash
+api-chain-runner demo.yaml
+```
+
+```
+[1/3] ▶ get-user running....
+         ✅ Passed — HTTP 200 (179ms)
+         📋 name = Leanne Graham
+         📋 email = Sincere@april.biz
+[2/3] ▶ get-posts running....
+         ✅ Passed — HTTP 200 (154ms)
+[3/3] ▶ create-post running....
+         ✅ Passed — HTTP 201 (944ms)
+         📋 id = 101
+============================================================
+  Done: 3 passed, 0 failed out of 3 steps
+  Results saved to: demo_results.csv
+```
+
+**3. Or open the web UI** in the same folder:
+
+```bash
+api-chain-runner --ui .
+```
+
+It opens `http://127.0.0.1:5656`: every YAML file in the folder is on the dashboard. Open one to see the flowchart, click **Run Chain**, and inspect each response.
+
+Secrets go in a `.env` file next to the flow and are used as `${ENV:NAME}`; it is loaded automatically.
+
+## CLI at a glance
+
+```bash
+api-chain-runner flow.yaml                          # run a flow, results in flow_results.csv
+api-chain-runner flow.yaml -o out/results.xlsx -f xlsx   # Excel output
+api-chain-runner flow.yaml -e production.env        # another .env file
+api-chain-runner flow.yaml --cases flow.cases.yaml --all-cases   # test cases (exit code 1 on failure)
+api-chain-runner --ui flow/ --port 8080             # web UI for a folder of flows
+api-chain-runner --version
+```
+
+From Python:
+
+```python
+from api_chain_runner import ChainRunner
+
+result = ChainRunner("flow.yaml").run()
+print(f"{result.passed}/{result.total_steps} steps passed")
+```
+
+## The web UI
+
+`api-chain-runner --ui` starts a local web app. Nothing leaves your machine.
+
+| Page | What you can do |
+| --- | --- |
+| **Dashboard** | Browse flows by folder, search with `/`, create a new flow. |
+| **Flow** | Flowchart of the steps. Run the chain or only selected steps, retry a failed step, stop a run, add a step anywhere, edit a step in a drawer or the whole YAML. |
+| **Request panel** | Send one step on its own, Postman-style: params, headers, JSON / form-data / urlencoded body, response with status, time and size, Copy cURL. |
+| **Requests** | Test single APIs that aren't part of a flow, saved in collections, with history. |
+| **Test cases** | A table of cases × steps: change values per case, set expectations, run many cases in parallel, re-run the failed ones. |
+| **Batch** | Tick flows and run them together (all at once, or 1, 3 or 5 at a time). |
+| **Environment** | View, add and edit `.env` variables with values masked. |
+| **Guide** | Built-in help and a guided tour. Dark and light themes. |
+
+<p align="center">
+  <img src="https://api-chain-runner.vercel.app/assets/ui/dashboard-dark.webp" alt="Dashboard: flows in folders" width="405">
+  <img src="https://api-chain-runner.vercel.app/assets/ui/request-response.webp" alt="Request panel: send one step, Postman-style" width="405">
+  <img src="https://api-chain-runner.vercel.app/assets/ui/tc-results.webp" alt="Test cases: one row per case, PASS / FAIL" width="405">
+  <img src="https://api-chain-runner.vercel.app/assets/ui/batch-done.webp" alt="Batch page: several flows run together" width="405">
+</p>
+
+---
+
+## Documentation
+
+- [YAML chain format](#yaml-chain-format) and the [step fields reference](#complete-step-fields-reference)
+- [Retry](#retry-configuration) · [Delay](#delay-between-steps) · [Print keys](#print-response-keys) · [References](#cross-step-references) · [Environment variables](#environment-variables)
+- [Unique data](#unique-data-generation) · [Custom generators](#custom-generators-plugin-system) · [File uploads](#file-uploads) · [Polling](#polling)
+- [Manual steps](#manual-steps) · [Conditions](#conditional-steps) · [Response evaluation](#response-evaluation-eval_keys) · [Test cases](#test-cases)
+- [Web UI in detail](#web-ui-in-detail)
+
 
 ## YAML Chain Format
 
@@ -245,10 +440,10 @@ No extra flags needed — just place the `.env` file and run:
 
 ```bash
 # CLI — auto-loads .env
-python -m api_chain_runner my_chain.yaml
+api-chain-runner my_chain.yaml
 
 # UI — auto-loads .env from flow dir and project root
-python -m api_chain_runner --ui flow/
+api-chain-runner --ui flow/
 ```
 
 #### Custom `.env` File
@@ -257,10 +452,10 @@ Use `-e` / `--env` to specify a different env file:
 
 ```bash
 # CLI with custom env file
-python -m api_chain_runner my_chain.yaml -e production.env
+api-chain-runner my_chain.yaml -e production.env
 
 # UI with custom env file
-python -m api_chain_runner --ui flow/ -e staging.env
+api-chain-runner --ui flow/ -e staging.env
 ```
 
 #### Rules
@@ -308,7 +503,7 @@ unique_fields:
 
 ### Custom Generators (Plugin System)
 
-If you're using `python -m api_chain_runner` as a library, you can register your own generator functions. Once registered, they work in YAML `unique_fields` just like the built-in ones.
+If you use API Chain Runner as a Python library, you can register your own generator functions. Once registered, they work in YAML `unique_fields` just like the built-in ones.
 
 ```python
 import random
@@ -676,25 +871,25 @@ The results CSV gets two leading columns, **`case`** and **`changes`** (for exam
 
 All timestamps in the CSV/Excel output are recorded in Indian Standard Time (IST, UTC+5:30).
 
-## Web UI
+## Web UI in detail
 
 API Chain Runner includes a built-in web dashboard for visualizing, editing, and running your chains from the browser.
 
 ```bash
 # Launch the UI (scans current directory for YAML flows)
-python -m api_chain_runner --ui
+api-chain-runner --ui
 
 # Point to a specific flow directory
-python -m api_chain_runner --ui flow/
+api-chain-runner --ui flow/
 
 # Custom port
-python -m api_chain_runner --ui flow/ --port 8080
+api-chain-runner --ui flow/ --port 8080
 ```
 
 This opens a local web server at `http://127.0.0.1:5656` with:
 
 - **Dashboard** — a Drive-style view of your YAML chain files: click through folders, see files that sit outside any folder, and use the search bar (press `/`) to find a flow in any folder
-- **Sidebar** — the logo, then Overview (Dashboard, Requests), Help (Guide) and the current flow's pages and steps, with Environment and the theme toggle at the bottom. The sidebar button next to the logo (or `Shift + Cmd/Ctrl + S`) collapses it to a narrow strip of icons; the choice is remembered. When collapsed, hover the logo to get the button back, and hover any icon to see its name. The logo is also the browser tab icon
+- **Sidebar** — the logo, then Overview (Dashboard, Requests, Batch), Help (Guide) and the current flow's pages and steps, with Environment and the theme toggle at the bottom. The sidebar button next to the logo (or `Shift + Cmd/Ctrl + S`) collapses it to a narrow strip of icons; the choice is remembered. When collapsed, hover the logo to get the button back, and hover any icon to see its name. The logo is also the browser tab icon
 - **Flow Visualization** — each chain is rendered as a vertical flowchart with step boxes, method badges (GET/POST/PUT/DELETE), and connector arrows
 - **Run from UI** — click "Run Chain" to execute the flow live; each step lights up with pass/fail status and HTTP status codes color-coded (green for 2xx, orange for 4xx, red for 5xx)
 - **Step Responses** — after a run, a response table shows every step's status code, duration, and response body with resizable preview
@@ -706,6 +901,7 @@ This opens a local web server at `http://127.0.0.1:5656` with:
 - **Step List in the Sidebar** — every step of the open flow is listed with its method; click one to jump to it and open the request panel
 - **Request Panel** — a Postman-style window that sends just one step: edit the method, URL, params, headers and body (JSON, form-data with file uploads, or urlencoded), then see the response with highlighted JSON, status, time, size and headers
 - **Requests Page** — a separate Postman-style space (sidebar → **Requests**) for testing single APIs that are not part of any flow, saved in collections on your computer
+- **Batch page** — sidebar → **Batch** (`/batch`) lists every flow with a checkbox: tick some (or **Select failed**), choose how many run at once (All, 1, 3 or 5) and press **Run selected**. Each row shows its progress and how many steps failed; manual steps open the same popup as a normal run, and the runs keep going if you open a flow and come back
 - **Stop a Run** — a **Stop** button ends the run at the current step (even mid-polling or on a manual step) and shows the report of everything that ran so far, ready to export
 - **Live Print Keys** — while a polling step is running, its `print_keys` appear next to the step and refresh after every polling attempt, so you can watch values change before the step finishes
 - **Environment Variables Editor** — an **Environment** button at the bottom of the sidebar opens a popup to view, add, edit and delete the variables in your `.env` file
@@ -791,7 +987,7 @@ The **Environment** button at the bottom of the sidebar opens a popup for your `
 
 Connections try IPv4 first and fall back to the normal lookup only if a host has no IPv4 address. On networks that publish IPv6 addresses but cannot route them, this avoids waiting for the connect timeout on each IPv6 address (which could take 90 seconds or more). Set `API_CHAIN_RUNNER_IPV6_FIRST=1` to turn this off.
 
-The UI is a built-in feature of the package — anyone who installs `python -m api_chain_runner` gets it with no extra setup.
+The UI is part of the package: anyone who installs `api-chain-runner` gets it with no extra setup.
 
 ## Architecture
 
@@ -836,12 +1032,6 @@ YAML Config → ChainRunner (orchestrator)
 4. `ResultLogger.finalize()` writes everything to the output file
 5. Console prints a final pass/fail summary with output file path
 
-## Running Tests
-
-```bash
-pytest
-```
-
 ## Requirements
 
 - Python 3.10+
@@ -849,3 +1039,27 @@ pytest
 - `pyyaml` — YAML parsing
 - `openpyxl` — Excel output (optional, only needed for `-f xlsx`)
 - `flask` — Web UI server (only needed for `--ui` mode)
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome in [GitHub Issues](https://github.com/sambitos23/api-chain-runner/issues). To work on it locally:
+
+```bash
+git clone https://github.com/sambitos23/api-chain-runner.git
+cd api-chain-runner
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[test]"
+pytest
+```
+
+If API Chain Runner saves you a few clicks, a ⭐ on [GitHub](https://github.com/sambitos23/api-chain-runner) helps other people find it.
+
+---
+
+<p align="center">
+  Made by <a href="https://github.com/sambitos23">Sambit Saha</a> ·
+  <a href="https://api-chain-runner.vercel.app/">Website</a> ·
+  <a href="https://pypi.org/project/api-chain-runner/">PyPI</a> ·
+  <a href="https://www.linkedin.com/in/sambit-saha/">LinkedIn</a> ·
+  MIT licence
+</p>

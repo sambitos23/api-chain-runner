@@ -5,14 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "api-chain-runner"
 dynamic = ["version"]
-description = "Execute chained API calls defined in YAML configuration files"
+description = "API workflow testing: chain REST API calls in YAML and run them from a CLI or a local web UI"
 readme = "PYPI_README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
 authors = [
     {name = "Sambit Saha", email = "creativesambit@gmail.com"},
 ]
-keywords = ["api", "chain", "runner", "yaml", "testing", "automation"]
+keywords = ["api", "api-testing", "rest-api", "api-workflow", "api-chaining", "test-automation", "integration-testing", "yaml", "postman-alternative", "web-ui", "cli"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -31,9 +31,10 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/sambitos23/api_chain_runner"
-Repository = "https://github.com/sambitos23/api_chain_runner"
-Issues = "https://github.com/sambitos23/api_chain_runner/issues"
+Homepage = "https://api-chain-runner.vercel.app/"
+Documentation = "https://github.com/sambitos23/api-chain-runner#documentation"
+Repository = "https://github.com/sambitos23/api-chain-runner"
+Issues = "https://github.com/sambitos23/api-chain-runner/issues"
 
 [project.optional-dependencies]
 test = ["hypothesis", "pytest"]
