@@ -211,7 +211,7 @@ print(f"{result.passed}/{result.total_steps} steps passed")
 | **Dashboard** | Browse flows by folder, search with `/`, create a new flow. |
 | **Flow** | Flowchart of the steps. Run the chain or only selected steps, retry a failed step, stop a run, add a step anywhere, edit a step in a drawer or the whole YAML. |
 | **Request panel** | Send one step on its own, Postman-style: params, headers, JSON / form-data / urlencoded body, response with status, time and size, Copy cURL. |
-| **Requests** | Test single APIs that aren't part of a flow, saved in collections, with history. |
+| **Requests** | A Postman-style workspace for single APIs: saved collections, history, status lights, Copy cURL. |
 | **Test cases** | A table of cases × steps: change values per case, set expectations, run many cases in parallel, re-run the failed ones. |
 | **Batch** | Tick flows and run them together (all at once, or 1, 3 or 5 at a time). |
 | **Environment** | View, add and edit `.env` variables with values masked. |
@@ -219,7 +219,7 @@ print(f"{result.passed}/{result.total_steps} steps passed")
 
 <p align="center">
   <img src="https://api-chain-runner.vercel.app/assets/ui/dashboard-dark.webp" alt="Dashboard: flows in folders" width="405">
-  <img src="https://api-chain-runner.vercel.app/assets/ui/request-response.webp" alt="Request panel: send one step, Postman-style" width="405">
+  <img src="https://api-chain-runner.vercel.app/assets/ui/requests-page.webp" alt="Requests page: Postman-style collections, request and response" width="405">
   <img src="https://api-chain-runner.vercel.app/assets/ui/tc-results.webp" alt="Test cases: one row per case, PASS / FAIL" width="405">
   <img src="https://api-chain-runner.vercel.app/assets/ui/batch-done.webp" alt="Batch page: several flows run together" width="405">
 </p>
