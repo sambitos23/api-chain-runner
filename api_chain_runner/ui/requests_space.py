@@ -4,7 +4,7 @@ Saved requests are personal and live outside the flow directory, in ``~/.api_cha
 (set ``ACR_REQUESTS_DIR`` to use another folder):
 
 * ``collections/<id>.yaml`` - one file per collection: ``{id, name, requests: [...]}``
-* ``history.json`` - the last ``MAX_HISTORY`` sends (the request, its status and time; no response bodies)
+* ``history.json`` - the last ``MAX_HISTORY`` sends (request, status, time, headers, and response body capped at ``MAX_HISTORY_BODY``)
 
 Nothing here reads or writes flow files, so saved requests never show up as flows.
 """
@@ -39,6 +39,7 @@ RAW_CONTENT_TYPES = {
     "javascript": "application/javascript",
 }
 MAX_HISTORY = 50
+MAX_HISTORY_BODY = 64_000
 MAX_ROWS = 100
 MAX_NAME = 120
 MAX_DESCRIPTION = 1000
@@ -785,16 +786,29 @@ def api_delete_history_entry(hid):
         return bad
     delete_history_entry(hid)
     return jsonify({"success": True})
-def _record_send(spec, status_code: int, success: bool, duration_ms, error=None) -> None:
+def _record_send(spec, status_code: int, success: bool, duration_ms, error=None, response: dict | None = None) -> None:
     """Add one send to the history. It is a convenience, so a bad spec or a read-only home folder never fails the send."""
     try:
-        entry = {
+        entry: dict = {
             "id": _new_id("h"), "at": datetime.now().astimezone().isoformat(timespec="seconds"),
             "status_code": status_code, "success": success, "duration_ms": duration_ms,
             "request": _clean_request(spec),
         }
         if error:
             entry["error"] = str(error)[:300]
+        if isinstance(response, dict):
+            body = response.get("response_body") or ""
+            if len(body) > MAX_HISTORY_BODY:
+                entry["response_body"] = body[:MAX_HISTORY_BODY]
+                entry["response_truncated"] = True
+            else:
+                entry["response_body"] = body
+            hdrs = response.get("response_headers")
+            if isinstance(hdrs, dict):
+                entry["response_headers"] = dict(list(hdrs.items())[:100])
+            entry["size_bytes"] = response.get("size_bytes", len(body.encode("utf-8")))
+            if response.get("resolved_url"):
+                entry["resolved_url"] = response["resolved_url"]
         add_history(entry)
     except (OSError, StoreError):
         pass
@@ -826,5 +840,5 @@ def api_send():
     except Exception as exc:  # network errors, bad URLs
         _record_failed_send(spec, str(exc))
         return jsonify({"error": str(exc)}), 400
-    _record_send(spec, out["status_code"], out["success"], out["duration_ms"], out.get("error"))
+    _record_send(spec, out["status_code"], out["success"], out["duration_ms"], out.get("error"), out)
     return jsonify(out)
