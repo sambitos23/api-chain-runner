@@ -170,7 +170,7 @@ def test_send_resolves_env_values_and_records_history(client, echo_url, monkeypa
     hist = client.get("/api/requests/history").get_json()["history"]
     assert len(hist) == 1 and hist[0]["status_code"] == 200
     assert hist[0]["request"]["headers"][0]["value"] == "Bearer ${ENV:RQ_TEST_TOKEN}"  # stored unresolved
-    assert "response_body" not in hist[0]
+    assert hist[0]["response_body"] == out["response_body"]
     assert client.delete("/api/requests/history", headers=H).status_code == 200
     assert client.get("/api/requests/history").get_json()["history"] == []
 
@@ -343,3 +343,34 @@ def test_postman_export_and_reimport_preserves_collection_auth_and_vars(client):
     reimported = client.post("/api/requests/import", headers=H, json={"text": json.dumps(pm_doc)}).get_json()
     assert reimported["collection"]["auth"] == {"type": "bearer", "token": "${ENV:TOKEN}"}
     assert reimported["collection"]["variables"][0]["key"] == "baseUrl"
+
+
+def test_history_stores_and_truncates_previous_response(client, monkeypatch):
+    class FakeResp:
+        def __init__(self, text):
+            self.status_code = 201
+            self.headers = {"Content-Type": "application/json", "X-Req": "ok"}
+            self._text = text
+
+        def json(self):
+            return {"data": self._text}
+
+    monkeypatch.setattr("api_chain_runner.executor.requests.request", lambda **kw: FakeResp("hello"))
+    res = client.post("/api/requests/send", headers=H, json={"method": "GET", "url": "https://api.example.com/small"})
+    assert res.status_code == 200
+
+    big = "x" * (requests_space.MAX_HISTORY_BODY + 500)
+    monkeypatch.setattr("api_chain_runner.executor.requests.request", lambda **kw: FakeResp(big))
+    res2 = client.post("/api/requests/send", headers=H, json={"method": "GET", "url": "https://api.example.com/big"})
+    assert res2.status_code == 200
+
+    hist = client.get("/api/requests/history").get_json()["history"]
+    assert len(hist) == 2
+    newest, oldest = hist[0], hist[1]
+    assert oldest["status_code"] == 201
+    assert '"data": "hello"' in oldest["response_body"]
+    assert oldest["response_headers"]["X-Req"] == "ok"
+    assert "response_truncated" not in oldest
+
+    assert newest["response_truncated"] is True
+    assert len(newest["response_body"]) == requests_space.MAX_HISTORY_BODY

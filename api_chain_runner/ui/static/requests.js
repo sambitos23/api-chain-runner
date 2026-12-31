@@ -626,7 +626,12 @@
             return;
         }
         const h = history.find((x) => x.id === btn.dataset.hist);
-        if (h && (await confirmDiscard())) loadIntoEditor({ ...blank(), ...h.request });
+        if (h && (await confirmDiscard())) {
+            loadIntoEditor({ ...blank(), ...h.request });
+            if ("response_body" in h || h.error || h.status_code > 0) {
+                showResult(h, { fromHistory: true, at: h.at });
+            }
+        }
     });
 
     async function openCollectionSettings(col, startTab = "auth") {
@@ -1104,11 +1109,12 @@
         });
         return out;
     }
-    function showResult(r) {
+    function showResult(r, opts = {}) {
         lastResult = r;
         const code = r.status_code || 0;
         const okish = code > 0 && code < 400;
-        setLive(okish ? "ok" : "bad", code ? `${code} ${STATUS_TEXT[code] || ""}`.trim() + (r.duration_ms != null ? ` · ${Math.round(r.duration_ms)} ms` : "") : "No response");
+        const prefix = opts.fromHistory ? `From history${opts.at ? ` (${timeAgo(opts.at)})` : ""} · ` : "";
+        setLive(okish ? "ok" : "bad", prefix + (code ? `${code} ${STATUS_TEXT[code] || ""}`.trim() + (r.duration_ms != null ? ` · ${Math.round(r.duration_ms)} ms` : "") : "No response"));
         setScope("done", code, r.duration_ms);
         els.status.textContent = code ? String(code) : "ERR";
         els.status.className = `rq-dots ${statusClass(code)}`;
@@ -1125,7 +1131,8 @@
         els.size.textContent = code ? size : "—";
         els.size.classList.toggle("is-empty", !code);
         els.sizeUnit.textContent = code ? unit : "B";
-        els.resolved.textContent = r.resolved_url && r.resolved_url !== cur.data.url ? r.resolved_url : "";
+        els.resolved.textContent = (r.resolved_url && r.resolved_url !== cur.data.url ? r.resolved_url : "")
+            + (r.response_truncated ? (r.resolved_url ? " · " : "") + "Truncated to 64 KB in history" : "");
         els.resolved.title = els.resolved.textContent;
         renderResponseBody();
         const hdrs = Object.entries(r.response_headers || {});
