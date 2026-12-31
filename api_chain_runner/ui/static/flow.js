@@ -61,6 +61,8 @@
             if (step.has_polling) tags.push("polling");
             if (step.has_payload) tags.push("body");
             if (step.has_files) tags.push("files");
+            if (step.has_auth) tags.push("auth");
+            if (step.body_type === "form" || step.body_type === "urlencoded") tags.push(step.body_type);
             if (step.has_unique_fields) tags.push("unique");
             if (step.has_condition) tags.push("cond");
             if (step.delay > 0) tags.push(`${step.delay}s`);
@@ -492,10 +494,11 @@
         urlencTable = buildFormTable(payloadRows(step.payload), { onChange: updateRequestCounts, allowFiles: false });
         requestModal.querySelector('[data-bodymode="form"]').replaceChildren(formTable.el);
         requestModal.querySelector('[data-bodymode="urlencoded"]').replaceChildren(urlencTable.el);
-        setBodyMode(fileRows.length ? "form" : hasPayload ? "json" : "none");
+        setBodyMode(fileRows.length || step.body_type === "form" ? "form" : step.body_type === "urlencoded" ? "urlencoded" : hasPayload ? "json" : "none");
         const refs = /\$\{(?!ENV:|vars\.)[^}]+\}/.test(JSON.stringify([step.url, step.headers, step.payload]));
-        reqNote.textContent = refs ? "Uses ${step.key} references. They resolve from the last run of this flow or earlier sends. Run the chain first, or replace them with literal values." : "";
-        reqNote.classList.toggle("hidden", !refs);
+        const authNote = step.has_auth ? `This step's ${({ bearer: "Bearer token", basic: "Basic", apikey: "API key", digest: "Digest" })[step.auth.type] || ""} auth is added when you send.` : "";
+        reqNote.textContent = [refs ? "Uses ${step.key} references. They resolve from the last run of this flow or earlier sends. Run the chain first, or replace them with literal values." : "", authNote].filter(Boolean).join(" ");
+        reqNote.classList.toggle("hidden", !reqNote.textContent);
         reqResolved.classList.add("hidden");
 
         reqMeta.innerHTML = "";
@@ -1180,7 +1183,9 @@
             // methods without a body, so switching the Method select shows them straight away.
             html += `<div id="sec-request-data">`;
             html += editableRow("headers", "Headers", step.headers && Object.keys(step.headers).length ? JSON.stringify(step.headers, null, 2) : "{}");
+            html += buildAuthEditor(step.auth);
             html += `<div class="method-body-rows${methodHasBody(curMethod) ? "" : " hidden"}" id="method-body-rows">`;
+            html += bodyTypeRow(step.body_type);
             html += editableRow("payload", "Payload", step.payload ? JSON.stringify(step.payload, null, 2) : "", '{ "key": "value" }');
             html += editableRow("unique_fields", "Unique Fields", step.unique_fields ? JSON.stringify(step.unique_fields, null, 2) : "");
             html += editableRow("files", "Files", step.files ? JSON.stringify(step.files, null, 2) : "");
@@ -1211,6 +1216,7 @@
         wireInputsEditor();
         wireQueryParams();
         wireMethodSelect();
+        wireAuthEditor();
         if (isNew) {
             // Switching type rebuilds the form but keeps whatever name was already typed.
             detailBody.querySelectorAll("#new-step-type .rp-seg-btn").forEach(btn => btn.addEventListener("click", () => {
@@ -1288,6 +1294,53 @@
             <textarea class="detail-editable" data-field="${esc(field)}" spellcheck="false"${ph}>${esc(String(value))}</textarea></div>`;
     }
 
+    // How Payload is sent. JSON is the default and is stored as nothing; Files always make the request multipart.
+    function bodyTypeRow(current) {
+        const kinds = [["json", "JSON"], ["form", "Form-data (multipart)"], ["urlencoded", "x-www-form-urlencoded"]];
+        const cur = current === "form" || current === "urlencoded" ? current : "json";
+        return `<div class="detail-row"><div class="detail-label">Body Type <span class="edit-hint">(how Payload is sent)</span></div>
+            <select class="detail-select" data-field="body_type">${kinds.map(([v, l]) => `<option value="${v}"${v === cur ? " selected" : ""}>${l}</option>`).join("")}</select></div>`;
+    }
+    // Auth: the runner turns this into a header, a query parameter or a digest login when the step is sent.
+    const AUTH_KINDS = [["", "None"], ["bearer", "Bearer token"], ["basic", "Basic"], ["apikey", "API key"], ["digest", "Digest"]];
+    function authFieldHtml(key, label, placeholder, value, kinds) {
+        return `<div class="auth-field" data-kinds="${kinds}"><label class="poll-label">${esc(label)}</label>
+            <input class="detail-editable-input" data-auth="${key}" placeholder="${esc(placeholder)}" value="${esc(value == null ? "" : String(value))}" spellcheck="false" autocomplete="off"></div>`;
+    }
+    function buildAuthEditor(auth) {
+        const a = auth && typeof auth === "object" ? auth : {};
+        const type = AUTH_KINDS.some(([v]) => v === a.type) ? a.type : "";
+        const place = ["header", "query", "cookie"].includes(a.in) ? a.in : "header";
+        return `<div class="detail-row" id="auth-editor"><div class="detail-label">Auth <span class="edit-hint">(adds the header or parameter for you; use \${ENV:NAME} or \${step.key})</span></div>
+            <select class="detail-select" data-auth="type" aria-label="Auth type">${AUTH_KINDS.map(([v, l]) => `<option value="${v}"${v === type ? " selected" : ""}>${l}</option>`).join("")}</select>
+            ${authFieldHtml("token", "Token", "\${ENV:API_TOKEN}", a.token, "bearer")}
+            ${authFieldHtml("username", "Username", "\${ENV:API_USER}", a.username, "basic digest")}
+            ${authFieldHtml("password", "Password", "\${ENV:API_PASSWORD}", a.password, "basic digest")}
+            ${authFieldHtml("key", "Name (header, query parameter or cookie)", "X-API-Key", a.key, "apikey")}
+            ${authFieldHtml("value", "Value", "\${ENV:API_KEY}", a.value, "apikey")}
+            <div class="auth-field" data-kinds="apikey"><label class="poll-label">Send in</label>
+                <select class="detail-select" data-auth="in" aria-label="Where to send the API key">${["header", "query", "cookie"].map(v => `<option value="${v}"${v === place ? " selected" : ""}>${v}</option>`).join("")}</select></div>
+        </div>`;
+    }
+    function wireAuthEditor() {
+        const editor = detailBody.querySelector("#auth-editor");
+        if (!editor) return;
+        const select = editor.querySelector('[data-auth="type"]');
+        const paint = () => editor.querySelectorAll(".auth-field").forEach(f => f.classList.toggle("hidden", !f.dataset.kinds.split(" ").includes(select.value)));
+        select.addEventListener("change", paint);
+        paint();
+    }
+    function collectAuth(editor) {
+        const type = editor.querySelector('[data-auth="type"]').value;
+        if (!type) return null;
+        const auth = { type };
+        editor.querySelectorAll(".auth-field").forEach(f => {
+            if (!f.dataset.kinds.split(" ").includes(type)) return;
+            const el = f.querySelector("[data-auth]");
+            auth[el.dataset.auth] = el.value;
+        });
+        return auth;
+    }
     // Methods that can carry a request body show Payload, Unique Fields and Files in the drawer.
     function methodHasBody(method) {
         return !["GET", "HEAD", "OPTIONS"].includes(String(method).toUpperCase());
@@ -1559,7 +1612,7 @@
 
             if (!raw && !["method", "url", "delay", "continue_on_error", "instruction"].includes(field)) continue;
 
-            if (["name", "url", "method", "instruction", "eval_condition", "success_message", "failure_message"].includes(field)) {
+            if (["name", "url", "method", "instruction", "eval_condition", "success_message", "failure_message", "body_type"].includes(field)) {
                 updates[field] = raw;
             } else if (field === "delay") {
                 updates[field] = parseInt(raw) || 0;
@@ -1593,6 +1646,8 @@
             }
         }
 
+        const authEditor = detailBody.querySelector("#auth-editor");
+        if (authEditor) updates.auth = collectAuth(authEditor);
         // Collect manual-step inputs (key / label / secret per row)
         const inputsEditor = detailBody.querySelector("#inputs-editor");
         if (inputsEditor) {

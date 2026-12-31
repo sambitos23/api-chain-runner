@@ -112,8 +112,8 @@ def test_printed_key_entries_use_compact_bounded_rows():
 
 def test_side_output_is_bounded_and_stacks_at_narrow_widths():
     assert ".step-row {\n    display: flex;\n    align-items: center;" in STYLE_CSS
-    assert "width: 280px;" in STYLE_CSS
-    assert ".step-box { flex: 0 0 280px; width: 280px;" in STYLE_CSS
+    assert "width: 238px;" in STYLE_CSS
+    assert ".step-box { flex: 0 0 238px; width: 238px;" in STYLE_CSS
     assert "--step-card-height" not in STYLE_CSS
     assert ".side-connector {\n    position: absolute;\n    left: 100%;\n    top: 0;" in STYLE_CSS
     assert "height: 170px;" in STYLE_CSS
@@ -135,12 +135,12 @@ def test_step_drawer_hit_area_is_limited_to_the_step_card():
 
 def test_flow_centerline_spacing_keeps_original_vertical_arrows():
     """The card, label, and arrow use the baseline compact spacing."""
-    assert 'margin-top: 0.35rem; font-weight: 500;' in STYLE_CSS
-    assert '.step-arrow { display: flex; align-items: center; justify-content: center; min-height: 50px; width: 280px; }' in STYLE_CSS
+    assert 'margin-top: 0.3rem; font-weight: 500;' in STYLE_CSS
+    assert '.step-arrow { display: flex; align-items: center; justify-content: center; min-height: 50px; width: 238px; }' in STYLE_CSS
     assert '.step-arrow svg { width: 20px; height: 50px; }' in STYLE_CSS
     assert '.flow-canvas { display: flex; flex-direction: column; align-items: center;' in STYLE_CSS
-    assert '.step-row {\n    display: flex;\n    align-items: center;\n    gap: 0;\n    position: relative;\n    width: 280px;\n}' in STYLE_CSS
-    assert '.step-box { flex: 0 0 280px; width: 280px;' in STYLE_CSS
+    assert '.step-row {\n    display: flex;\n    align-items: center;\n    gap: 0;\n    position: relative;\n    width: 238px;\n}' in STYLE_CSS
+    assert '.step-box { flex: 0 0 238px; width: 238px;' in STYLE_CSS
 
 
 def test_side_output_panel_has_bounded_parameters_and_value_layout():

@@ -35,6 +35,9 @@
                 <span>Requests</span>
             </div>
             <div class="topbar-actions">
+                <button class="btn btn-subtle" id="rq-import" type="button" title="Import from Postman, OpenAPI or cURL">
+                    <svg class="icon icon-sm"><use href="#i-download"/></svg> Import
+                </button>
                 <button class="btn btn-subtle" id="rq-new-collection" type="button">
                     <svg class="icon icon-sm"><use href="#i-folder"/></svg> New collection
                 </button>
@@ -98,30 +101,80 @@
                             <div class="rq-scope" id="rq-scope" aria-hidden="true"></div>
                             <span class="rq-scope-label" id="rq-scope-label">Idle</span>
                         </div>
-                        <p class="rq-hint">Use <code>${ENV:NAME}</code> for values from the environment.</p>
+                        <p class="rq-hint">Use <code>&#123;&#123;var&#125;&#125;</code> for collection variables or <code>${ENV:NAME}</code> for environment variables.</p>
                         <div class="rq-tabs" role="tablist" data-group="req">
                             <button type="button" class="rq-tab active" data-tab="params">Params<span class="rq-count" id="rq-count-params"></span></button>
                             <button type="button" class="rq-tab" data-tab="headers">Headers<span class="rq-count" id="rq-count-headers"></span></button>
+                            <button type="button" class="rq-tab" data-tab="auth">Auth<span class="rq-count" id="rq-count-auth"></span></button>
                             <button type="button" class="rq-tab" data-tab="body">Body<span class="rq-count" id="rq-count-body"></span></button>
+                            <button type="button" class="rq-tab" data-tab="settings">Settings<span class="rq-count" id="rq-count-settings"></span></button>
                         </div>
                         <div class="rq-pane" data-pane="params"><div id="rq-params" class="rq-kv"></div></div>
                         <div class="rq-pane hidden" data-pane="headers"><div id="rq-headers" class="rq-kv"></div></div>
+                        <div class="rq-pane hidden" data-pane="auth">
+                            <div class="rq-auth" id="rq-auth">
+                                <div class="rq-auth-left">
+                                    <label class="rq-auth-label" for="rq-auth-type">Auth Type</label>
+                                    <select id="rq-auth-type" class="form-input rq-auth-input">
+                                        <option value="">No auth</option><option value="inherit">Inherit auth from collection</option>
+                                        <option value="bearer">Bearer token</option><option value="basic">Basic</option>
+                                        <option value="apikey">API key</option><option value="digest">Digest</option>
+                                    </select>
+                                    <p class="rq-hint rq-auth-note">The header or parameter is added for you when you send. A header you set yourself wins. Use <code>&#123;&#123;var&#125;&#125;</code> or <code>${ENV:NAME}</code> for secrets.</p>
+                                </div>
+                                <div class="rq-auth-right">
+                                    <p class="rq-empty rq-auth-none" id="rq-auth-none-note">This request does not use any authorization.</p>
+                                    <div class="rq-auth-inherit hidden" id="rq-auth-inherit-box">
+                                        <span id="rq-auth-inherit-text"></span>
+                                        <button type="button" class="rq-btn" id="rq-edit-col-auth"><svg class="icon icon-sm"><use href="#i-sliders"/></svg><span>Collection settings</span></button>
+                                    </div>
+                                    <div class="rq-auth-field" data-kinds="bearer"><label class="rq-auth-label" for="rq-auth-token">Token</label><input id="rq-auth-token" class="form-input rq-auth-input" data-auth="token" placeholder="{{token}} or ${ENV:API_TOKEN}" autocomplete="off" spellcheck="false"></div>
+                                    <div class="rq-auth-field" data-kinds="basic digest"><label class="rq-auth-label" for="rq-auth-username">Username</label><input id="rq-auth-username" class="form-input rq-auth-input" data-auth="username" autocomplete="off" spellcheck="false"></div>
+                                    <div class="rq-auth-field" data-kinds="basic digest"><label class="rq-auth-label" for="rq-auth-password">Password</label><input id="rq-auth-password" class="form-input rq-auth-input" data-auth="password" placeholder="${ENV:API_PASSWORD}" autocomplete="off" spellcheck="false"></div>
+                                    <div class="rq-auth-field" data-kinds="apikey"><label class="rq-auth-label" for="rq-auth-key">Name</label><input id="rq-auth-key" class="form-input rq-auth-input" data-auth="key" placeholder="X-API-Key" autocomplete="off" spellcheck="false"></div>
+                                    <div class="rq-auth-field" data-kinds="apikey"><label class="rq-auth-label" for="rq-auth-value">Value</label><input id="rq-auth-value" class="form-input rq-auth-input" data-auth="value" placeholder="{{apiKey}} or ${ENV:API_KEY}" autocomplete="off" spellcheck="false"></div>
+                                    <div class="rq-auth-field" data-kinds="apikey"><label class="rq-auth-label" for="rq-auth-in">Send in</label>
+                                        <select id="rq-auth-in" class="form-input rq-auth-input" data-auth="in"><option value="header">Header</option><option value="query">Query parameter</option><option value="cookie">Cookie</option></select></div>
+                                </div>
+                            </div>
+                        </div>
                         <div class="rq-pane hidden" data-pane="body">
                             <div class="rq-seg" id="rq-body-modes" role="group" aria-label="Body type">
                                 <button type="button" class="rq-seg-btn" data-mode="none">None</button>
                                 <button type="button" class="rq-seg-btn" data-mode="json">JSON</button>
+                                <button type="button" class="rq-seg-btn" data-mode="raw">Raw</button>
                                 <button type="button" class="rq-seg-btn" data-mode="form">Form-data</button>
                                 <button type="button" class="rq-seg-btn" data-mode="urlencoded">x-www-form-urlencoded</button>
+                                <select id="rq-raw-type" class="rq-raw-type hidden" aria-label="Raw format">
+                                    <option value="text">Text</option><option value="xml">XML</option>
+                                    <option value="html">HTML</option><option value="javascript">JavaScript</option>
+                                </select>
                                 <button type="button" class="rq-btn rq-beautify" id="rq-beautify"><svg class="icon icon-sm"><use href="#i-braces"/></svg><span>Beautify</span></button>
                             </div>
                             <div class="rq-bodymode" data-bodymode="none"><p class="rq-empty">This request has no body.</p></div>
                             <div class="rq-bodymode hidden" data-bodymode="json">
-                                <textarea id="rq-body" class="rq-textarea" spellcheck="false" placeholder='{ "key": "value" }' aria-label="JSON body"></textarea>
+                                <textarea id="rq-body" class="rq-textarea" spellcheck="false" placeholder='{ "key": "value" }' aria-label="Request body"></textarea>
                                 <p class="rq-json-state" id="rq-json-state"></p>
                             </div>
                             <div class="rq-bodymode hidden" data-bodymode="fields">
                                 <div id="rq-fields" class="rq-kv"></div>
                                 <p class="rq-hint">Set a row to <b>File</b> to upload a file: choose one, or type a path on this computer. Picked files are not kept after a reload; typed paths are.</p>
+                            </div>
+                        </div>
+                        <div class="rq-pane hidden" data-pane="settings">
+                            <div class="rq-settings-grid">
+                                <label class="rq-setting-row" for="rq-set-timeout">
+                                    <span class="rq-setting-info"><strong>Request timeout</strong><small>Seconds to wait before aborting (1–300)</small></span>
+                                    <input id="rq-set-timeout" type="number" min="1" max="300" value="30" class="form-input rq-setting-num">
+                                </label>
+                                <label class="rq-setting-row" for="rq-set-redirects">
+                                    <span class="rq-setting-info"><strong>Follow redirects</strong><small>Automatically follow HTTP 3xx Location headers</small></span>
+                                    <input id="rq-set-redirects" type="checkbox" class="rq-kv-on" checked>
+                                </label>
+                                <label class="rq-setting-row" for="rq-set-ssl">
+                                    <span class="rq-setting-info"><strong>Verify SSL certificates</strong><small>Turn off only for local or self-signed dev servers</small></span>
+                                    <input id="rq-set-ssl" type="checkbox" class="rq-kv-on" checked>
+                                </label>
                             </div>
                         </div>
                     </section>
@@ -136,17 +189,28 @@
                                 <span class="rq-metric"><span class="rq-metric-label">Size</span><span class="rq-dots is-empty" id="rq-stat-size">—</span><span class="rq-metric-sub" id="rq-stat-size-unit">B</span></span>
                             </span>
                             <span class="rq-head-actions">
+                                <button type="button" class="rq-btn" id="rq-resp-raw" title="Toggle Pretty / Raw response"><svg class="icon icon-sm"><use href="#i-braces"/></svg><span>Raw</span></button>
                                 <button type="button" class="rq-btn" id="rq-wrap" title="Toggle line wrapping"><svg class="icon icon-sm"><use href="#i-wrap"/></svg><span>Wrap</span></button>
+                                <button type="button" class="rq-btn" id="rq-resp-download" title="Download response body"><svg class="icon icon-sm"><use href="#i-download"/></svg><span>Save</span></button>
                                 <button type="button" class="rq-btn" id="rq-copy" title="Copy response body"><svg class="icon icon-sm"><use href="#i-copy"/></svg><span>Copy</span></button>
                             </span>
                         </div>
                         <div class="rq-tabs" role="tablist" data-group="resp">
                             <button type="button" class="rq-tab active" data-tab="resp-body">Body</button>
                             <button type="button" class="rq-tab" data-tab="resp-headers">Headers<span class="rq-count" id="rq-count-resp-headers"></span></button>
+                            <button type="button" class="rq-tab" data-tab="resp-cookies">Cookies<span class="rq-count" id="rq-count-resp-cookies"></span></button>
                             <span class="rq-resolved" id="rq-resolved"></span>
                         </div>
-                        <div class="rq-pane" data-pane="resp-body"><pre id="rq-response" class="rq-response-body"><div class="rq-await"><span class="rq-dots rq-await-text">Awaiting response</span><span class="rq-await-sub">Press Send or <kbd>⌘</kbd> <kbd>↵</kbd></span></div></pre></div>
+                        <div class="rq-pane" data-pane="resp-body">
+                            <div class="rq-resp-search hidden" id="rq-resp-search-bar">
+                                <svg class="icon icon-sm"><use href="#i-search"/></svg>
+                                <input type="search" id="rq-resp-search" placeholder="Find in response…" autocomplete="off" spellcheck="false" aria-label="Find in response">
+                                <span class="rq-resp-matches" id="rq-resp-matches"></span>
+                            </div>
+                            <pre id="rq-response" class="rq-response-body"><div class="rq-await"><span class="rq-dots rq-await-text">Awaiting response</span><span class="rq-await-sub">Press Send or <kbd>⌘</kbd> <kbd>↵</kbd></span></div></pre>
+                        </div>
                         <div class="rq-pane hidden" data-pane="resp-headers"><div id="rq-resp-headers" class="rq-resp-headers"></div></div>
+                        <div class="rq-pane hidden" data-pane="resp-cookies"><div id="rq-resp-cookies" class="rq-resp-headers"></div></div>
                     </section>
                 </div>
             </div>

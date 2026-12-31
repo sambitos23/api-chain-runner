@@ -43,6 +43,7 @@
                 <a href="/">Flows</a><span class="bc-sep">/</span>
                 <a href="/flow/{{ flow_path }}">{{ flow_name }}</a><span class="bc-sep">/</span>
                 <span>Editor</span>
+                <button type="button" id="flow-menu-btn" class="flow-menu-btn is-crumb" data-flow-path="{{ flow_path }}" data-flow-name="{{ flow_name }}" aria-haspopup="menu" aria-expanded="false" title="More actions" aria-label="More actions for this flow"><svg class="icon icon-sm"><use href="#i-more"/></svg></button>
             </div>
             <div class="topbar-actions">
                 <button id="editor-save" class="btn btn-subtle">
@@ -59,6 +60,7 @@
     <script src="{{ url_for('static', filename='notice.js') }}"></script>
     <script src="{{ url_for('static', filename='env.js') }}"></script>
     <script src="{{ url_for('static', filename='about.js') }}"></script>
+    <script src="{{ url_for('static', filename='flow-menu.js') }}"></script>
     <script>
     (function() {
         const container = document.getElementById("monaco-container");

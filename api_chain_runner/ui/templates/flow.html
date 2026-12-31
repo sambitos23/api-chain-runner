@@ -59,6 +59,7 @@
                 <a href="/">Flows</a>
                 <span class="bc-sep">/</span>
                 <span>{{ chain.name }}</span>
+                <button type="button" id="flow-menu-btn" class="flow-menu-btn is-crumb" data-flow-path="{{ flow_path }}" data-flow-name="{{ chain.name }}" aria-haspopup="menu" aria-expanded="false" title="More actions" aria-label="More actions for this flow"><svg class="icon icon-sm"><use href="#i-more"/></svg></button>
             </div>
             <div class="topbar-actions">
                 <button id="edit-toggle-btn" class="btn btn-ghost">
@@ -301,5 +302,6 @@
     <script src="{{ url_for('static', filename='typehint.js') }}"></script>
     <script src="{{ url_for('static', filename='manual_overlay.js') }}"></script>
     <script src="{{ url_for('static', filename='flow.js') }}"></script>
+    <script src="{{ url_for('static', filename='flow-menu.js') }}"></script>
 </body>
 </html>

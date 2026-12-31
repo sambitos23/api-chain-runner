@@ -286,6 +286,8 @@ class ChainRunner:
                 headers=entry.get("headers", {}),
                 payload=entry.get("payload"),
                 files=entry.get("files"),
+                body_type=entry.get("body_type"),
+                auth=entry.get("auth"),
                 unique_fields=entry.get("unique_fields"),
                 extract=entry.get("extract"),
                 polling=polling,

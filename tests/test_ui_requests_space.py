@@ -254,3 +254,92 @@ def test_history_keeps_the_latest_fifty(tmp_path, monkeypatch):
         requests_space.add_history({"id": f"h_{n}", "request": {}})
     items = requests_space.list_history()
     assert len(items) == requests_space.MAX_HISTORY and items[0]["id"] == f"h_{requests_space.MAX_HISTORY + 4}"
+
+
+def test_delete_one_history_entry(client):
+    for n in range(3):
+        requests_space.add_history({"id": f"h_{n}", "request": {}})
+    assert client.delete("/api/requests/history/h_1").status_code == 403
+    assert client.delete("/api/requests/history/h_1", headers=H).get_json() == {"success": True}
+    assert [i["id"] for i in requests_space.list_history()] == ["h_2", "h_0"]
+    assert client.delete("/api/requests/history/missing", headers=H).status_code == 200
+
+
+def test_collection_auth_headers_variables_and_inherit_send(client, monkeypatch):
+    col = make_collection(client, "Payments")
+    patched = client.patch(f"/api/collections/{col['id']}", headers=H, json={
+        "description": "Core REST endpoints",
+        "auth": {"type": "bearer", "token": "{{apiToken}}"},
+        "headers": [
+            {"key": "X-Client", "value": "web", "enabled": True},
+            {"key": "X-Override", "value": "col-val", "enabled": True},
+        ],
+        "variables": [
+            {"key": "baseUrl", "value": "https://api.example.com", "enabled": True},
+            {"key": "apiToken", "value": "secret-tok", "enabled": True},
+        ],
+    }).get_json()
+    assert patched["auth"] == {"type": "bearer", "token": "{{apiToken}}"}
+    assert patched["description"] == "Core REST endpoints"
+
+    captured = {}
+
+    class FakeResp:
+        status_code = 200
+        headers = {"Content-Type": "application/json", "Set-Cookie": "sid=xyz; Path=/; HttpOnly"}
+
+        def json(self):
+            return {"ok": True}
+
+    def fake_request(**kw):
+        captured.update(kw)
+        return FakeResp()
+
+    monkeypatch.setattr("api_chain_runner.executor.requests.request", fake_request)
+
+    res = client.post("/api/requests/send", headers=H, json={
+        "collection_id": col["id"],
+        "name": "Get order",
+        "method": "POST",
+        "url": "{{baseUrl}}/orders?ts={{$timestamp}}",
+        "headers": [{"key": "X-Override", "value": "req-val", "enabled": True}],
+        "auth": {"type": "inherit"},
+        "body_mode": "raw",
+        "raw_type": "xml",
+        "body": "<order/>",
+        "settings": {"timeout": 12, "follow_redirects": False, "verify_ssl": False},
+    })
+    assert res.status_code == 200, res.get_json()
+    assert captured["url"].startswith("https://api.example.com/orders?ts=")
+    assert captured["headers"]["Authorization"] == "Bearer secret-tok"
+    assert captured["headers"]["X-Client"] == "web"
+    assert captured["headers"]["X-Override"] == "req-val"
+    assert captured["headers"]["Content-Type"] == "application/xml"
+    assert captured["data"] == "<order/>"
+    assert captured["timeout"] == 12
+    assert captured["allow_redirects"] is False
+    assert captured["verify"] is False
+
+
+def test_postman_export_and_reimport_preserves_collection_auth_and_vars(client):
+    col = make_collection(client, "Orders")
+    client.patch(f"/api/collections/{col['id']}", headers=H, json={
+        "description": "Order API",
+        "auth": {"type": "bearer", "token": "${ENV:TOKEN}"},
+        "variables": [{"key": "baseUrl", "value": "https://orders.example.com", "enabled": True}],
+    })
+    client.post(f"/api/collections/{col['id']}/requests", headers=H, json={
+        "name": "List orders", "method": "GET", "url": "{{baseUrl}}/v1/orders", "auth": {"type": "inherit"},
+    })
+    exp = client.get(f"/api/collections/{col['id']}/export?download=1")
+    assert exp.status_code == 200
+    assert "attachment" in exp.headers["Content-Disposition"]
+    pm_doc = json.loads(exp.get_data(as_text=True))
+    assert pm_doc["info"]["name"] == "Orders"
+    assert pm_doc["auth"]["type"] == "bearer"
+    assert pm_doc["variable"][0]["key"] == "baseUrl"
+    assert "auth" not in pm_doc["item"][0]["request"]  # inherited
+
+    reimported = client.post("/api/requests/import", headers=H, json={"text": json.dumps(pm_doc)}).get_json()
+    assert reimported["collection"]["auth"] == {"type": "bearer", "token": "${ENV:TOKEN}"}
+    assert reimported["collection"]["variables"][0]["key"] == "baseUrl"

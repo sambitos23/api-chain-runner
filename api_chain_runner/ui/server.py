@@ -24,7 +24,7 @@ from flask import Flask, jsonify, redirect, render_template, request, Response
 
 from api_chain_runner.runner import ChainRunner, _substitute_env_vars
 from api_chain_runner import cases as case_tools
-from api_chain_runner.models import VALID_CONDITION_OPERATORS, ConfigurationError, normalize_manual_inputs
+from api_chain_runner.models import VALID_CONDITION_OPERATORS, ConfigurationError, normalize_auth, normalize_manual_inputs
 from api_chain_runner.pause import RunStopped
 
 app = Flask(
@@ -37,6 +37,9 @@ app = Flask(
 from api_chain_runner.ui.requests_space import bp as _requests_bp  # noqa: E402
 
 app.register_blueprint(_requests_bp)
+# Flow management (rename, duplicate, delete) and exports.
+from api_chain_runner.ui.flow_manage import bp as _flow_manage_bp  # noqa: E402
+app.register_blueprint(_flow_manage_bp)
 
 # Will be set by start_server()
 _flow_dir: str = "."
@@ -177,6 +180,9 @@ def _parse_chain(filepath: str) -> dict:
             "has_polling": isinstance(step.get("polling"), dict),
             "has_payload": "payload" in step,
             "has_files": "files" in step,
+            "has_auth": isinstance(step.get("auth"), dict) and bool(step["auth"].get("type")),
+            "auth": step.get("auth"),
+            "body_type": step.get("body_type"),
             "has_unique_fields": "unique_fields" in step,
             "has_condition": bool(condition),
             "condition": condition,
@@ -237,6 +243,21 @@ def _validate_step_names(raw: dict) -> None:
         seen.add(normalized)
 
 
+def _checked_request_options(step: dict, fields: dict) -> dict:
+    """Validate ``auth`` and ``body_type`` in ``fields`` (an update or a new step) and return the compact versions.
+    ``json`` is the default body type, so it is stored as nothing."""
+    out = dict(fields)
+    if "auth" in out:
+        try:
+            out["auth"] = normalize_auth(out["auth"], str(step.get("name", "")))
+        except ConfigurationError as exc:
+            raise ValueError(str(exc)) from exc
+    if "body_type" in out:
+        if out["body_type"] in (None, "", "json"):
+            out["body_type"] = None
+        elif out["body_type"] not in ("form", "urlencoded"):
+            raise ValueError("body_type must be json, form or urlencoded")
+    return out
 def _checked_manual_inputs(step: dict):
     """Validate a step's ``inputs`` before it is written, returning the compact form to store (or None)."""
     if "inputs" not in step or step["inputs"] in (None, [], ""):
@@ -1523,6 +1544,11 @@ def api_step_update(flow_path, step_index):
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
 
+        if "auth" in updates or "body_type" in updates:
+            try:
+                updates = _checked_request_options(step, updates)
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
         if "inputs" in updates:
             try:
                 probe = {**step, "manual": step.get("manual") or updates.get("manual")}
@@ -1532,7 +1558,7 @@ def api_step_update(flow_path, step_index):
                 return jsonify({"error": str(exc)}), 400
 
         # Apply updates to allowed fields
-        allowed = {"name", "payload", "headers", "url", "unique_fields", "delay", "continue_on_error", "method", "files", "print_keys", "polling", "eval_keys", "eval_condition", "success_message", "failure_message", "manual", "instruction", "print_ref", "retry", "condition", "inputs"}
+        allowed = {"name", "payload", "headers", "url", "unique_fields", "delay", "continue_on_error", "method", "files", "print_keys", "polling", "eval_keys", "eval_condition", "success_message", "failure_message", "manual", "instruction", "print_ref", "retry", "condition", "inputs", "auth", "body_type"}
         for key, value in updates.items():
             if key not in allowed:
                 continue
@@ -1619,6 +1645,11 @@ def api_step_add(flow_path):
         return jsonify({"error": "step must be a mapping"}), 400
     if new_step.get("manual") is True and not str(new_step.get("instruction") or "").strip():
         return jsonify({"error": "manual steps need an instruction"}), 400
+    if "auth" in new_step or "body_type" in new_step:
+        try:
+            new_step = {k: v for k, v in _checked_request_options(new_step, new_step).items() if v is not None}
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
     if "inputs" in new_step:
         try:
             checked = _checked_manual_inputs(new_step)
@@ -2013,6 +2044,7 @@ def api_step_send(flow_path, step_index):
             payload=_substitute_env_vars(payload),
             files=_substitute_env_vars(file_fields) or None,
             body_type={"form": "form", "urlencoded": "urlencoded"}.get(body_mode),
+            auth=_substitute_env_vars(runner.steps[step_index].auth),
             polling=None,
             retry=False,
             delay=0,
