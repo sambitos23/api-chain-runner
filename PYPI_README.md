@@ -45,6 +45,8 @@ Write each API call once in a YAML file. API Chain Runner runs them in order and
 | ✋ **Manual steps** | Pause for a human: show instructions and links, ask for an OTP, carry on with it. |
 | 🧪 **Test cases** | One flow, many scenarios with different payloads, graded PASS / FAIL. Exits non-zero on failure. |
 | 📦 **Batch runs** | Tick several flows and run them together for a quick sanity check. |
+| 🔑 **Auth built in** | `auth:` takes bearer, basic, API key or digest, so you do not hand-build `Authorization`. |
+| 🔄 **Import and export** | Bring in Postman, OpenAPI or cURL. Turn a collection into a flow, or export a flow as a Postman collection, OpenAPI 3 or a cURL script. |
 | 🔐 **`.env` secrets** | `${ENV:NAME}` everywhere, auto-loaded `.env`, an editor with masked values. |
 | 🎲 **Fresh test data** | Unique email, PAN, mobile and Udyam numbers on every run, or your own generators. |
 | 📊 **Reports** | Every request and response in CSV or Excel, with IST timestamps. |
@@ -208,10 +210,10 @@ print(f"{result.passed}/{result.total_steps} steps passed")
 
 | Page | What you can do |
 | --- | --- |
-| **Dashboard** | Browse flows by folder, search with `/`, create a new flow. |
+| **Dashboard** | Browse flows by folder, search with `/`, create a new flow. Each flow has a **…** menu: rename, duplicate, export, delete. |
 | **Flow** | Flowchart of the steps. Run the chain or only selected steps, retry a failed step, stop a run, add a step anywhere, edit a step in a drawer or the whole YAML. |
 | **Request panel** | Send one step on its own, Postman-style: params, headers, JSON / form-data / urlencoded body, response with status, time and size, Copy cURL. |
-| **Requests** | A Postman-style workspace for single APIs: saved collections, history, status lights, Copy cURL. |
+| **Requests** | A Postman-style workspace for single APIs: collections, history, auth, import from Postman / OpenAPI / cURL, turn a collection into a flow. |
 | **Test cases** | A table of cases × steps: change values per case, set expectations, run many cases in parallel, re-run the failed ones. |
 | **Batch** | Tick flows and run them together (all at once, or 1, 3 or 5 at a time). |
 | **Environment** | View, add and edit `.env` variables with values masked. |
@@ -230,7 +232,7 @@ print(f"{result.passed}/{result.total_steps} steps passed")
 
 - [YAML chain format](https://github.com/sambitos23/api-chain-runner#yaml-chain-format) and the [step fields reference](https://github.com/sambitos23/api-chain-runner#complete-step-fields-reference)
 - [Retry](https://github.com/sambitos23/api-chain-runner#retry-configuration) · [Delay](https://github.com/sambitos23/api-chain-runner#delay-between-steps) · [Print keys](https://github.com/sambitos23/api-chain-runner#print-response-keys) · [References](https://github.com/sambitos23/api-chain-runner#cross-step-references) · [Environment variables](https://github.com/sambitos23/api-chain-runner#environment-variables)
-- [Unique data](https://github.com/sambitos23/api-chain-runner#unique-data-generation) · [Custom generators](https://github.com/sambitos23/api-chain-runner#custom-generators-plugin-system) · [File uploads](https://github.com/sambitos23/api-chain-runner#file-uploads) · [Polling](https://github.com/sambitos23/api-chain-runner#polling)
+- [Unique data](https://github.com/sambitos23/api-chain-runner#unique-data-generation) · [Custom generators](https://github.com/sambitos23/api-chain-runner#custom-generators-plugin-system) · [File uploads](https://github.com/sambitos23/api-chain-runner#file-uploads) · [Auth and body type](https://github.com/sambitos23/api-chain-runner#auth-and-body-type) · [Polling](https://github.com/sambitos23/api-chain-runner#polling)
 - [Manual steps](https://github.com/sambitos23/api-chain-runner#manual-steps) · [Conditions](https://github.com/sambitos23/api-chain-runner#conditional-steps) · [Response evaluation](https://github.com/sambitos23/api-chain-runner#response-evaluation-eval_keys) · [Test cases](https://github.com/sambitos23/api-chain-runner#test-cases)
 - [Web UI in detail](https://github.com/sambitos23/api-chain-runner#web-ui-in-detail)
 
@@ -452,6 +454,31 @@ Upload files as multipart/form-data:
 files:
   document: "path/to/file.pdf"
 ```
+
+### Auth and body type
+`auth` adds the header or query parameter for you, so you do not hand-build `Authorization`. `body_type` says how `payload` is sent.
+```yaml
+- name: me
+  url: "https://api.example.com/me"
+  method: GET
+  auth:
+    type: bearer                 # bearer | basic | apikey | digest
+    token: "${login.token}"      # ${ENV:NAME} and ${step.key} both work
+
+- name: profile_form
+  url: "https://api.example.com/profile"
+  method: POST
+  body_type: form                # json (default) | form (multipart) | urlencoded
+  payload: {name: Jane}
+  auth: {type: apikey, key: X-API-Key, value: "${ENV:API_KEY}", in: header}   # in: header | query | cookie
+```
+| `auth.type` | Fields |
+| --- | --- |
+| `bearer` | `token` |
+| `basic`, `digest` | `username`, `password` |
+| `apikey` | `key`, `value`, `in` (`header` by default, or `query`, `cookie`) |
+
+A header you set yourself in `headers` wins over the one `auth` would add. `files` always make the request multipart. In the web UI, open a step and use **Auth** and **Body Type** in the drawer.
 
 ### Conditional Steps
 

@@ -17,6 +17,47 @@ class ConfigurationError(Exception):
     """Raised when chain configuration is invalid."""
 
 
+AUTH_TYPES = ("bearer", "basic", "apikey", "digest")
+AUTH_API_KEY_PLACES = ("header", "query", "cookie")
+
+
+def normalize_auth(raw, step_name: str = "") -> dict | None:
+    """Validate a step's ``auth`` block and return it in compact form, or ``None`` for no auth.
+
+    ``type`` is one of ``bearer`` (``token``), ``basic`` and ``digest`` (``username``, ``password``) or
+    ``apikey`` (``key``, ``value``, ``in`` = header / query / cookie, default header). Values may hold
+    ``${ENV:NAME}`` and ``${step.key}`` references.
+    """
+    if raw is None or raw is False or raw == "":
+        return None
+    where = f"Step '{step_name}': " if step_name else ""
+    if not isinstance(raw, dict):
+        raise ConfigurationError(f"{where}'auth' must be a mapping with a 'type'.")
+    kind = str(raw.get("type") or "").strip().lower()
+    if kind in ("", "none"):
+        return None
+    if kind not in AUTH_TYPES:
+        raise ConfigurationError(f"{where}auth type '{kind}' is not supported. Use one of {', '.join(AUTH_TYPES)}.")
+
+    def text(name: str, required: bool = False) -> str:
+        value = raw.get(name)
+        if isinstance(value, (dict, list, bool)):
+            raise ConfigurationError(f"{where}auth '{name}' must be text.")
+        value = "" if value is None else str(value)
+        if required and not value.strip():
+            raise ConfigurationError(f"{where}auth type '{kind}' needs '{name}'.")
+        return value
+
+    if kind == "bearer":
+        return {"type": kind, "token": text("token", True)}
+    if kind in ("basic", "digest"):
+        return {"type": kind, "username": text("username", True), "password": text("password")}
+    place = str(raw.get("in") or "header").strip().lower()
+    if place not in AUTH_API_KEY_PLACES:
+        raise ConfigurationError(f"{where}auth 'in' must be one of {', '.join(AUTH_API_KEY_PLACES)}.")
+    return {"type": kind, "key": text("key", True), "value": text("value"), "in": place}
+
+
 _INPUT_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
@@ -160,7 +201,11 @@ class StepDefinition:
     success_message: str | None = None  # message to print on success condition
     failure_message: str | None = None  # message to print on failure condition
     inputs: list[dict] | None = None  # manual steps only: values to ask for, saved as ${step.key}
-    body_type: str | None = None  # runtime only (UI request panel): None/"json" (default), "form" (multipart), "urlencoded"
+    auth: dict | None = None  # {type: bearer|basic|apikey|digest, ...}; see normalize_auth
+    body_type: str | None = None  # None/"json" (default), "form" (multipart), "urlencoded", or "raw"
+    timeout: float = 30
+    follow_redirects: bool = True
+    verify_ssl: bool = True
 
     def validate(self) -> None:
         """Validate this step definition.
@@ -194,6 +239,11 @@ class StepDefinition:
                 f"Must be one of {sorted(VALID_HTTP_METHODS)}."
             )
 
+        normalize_auth(self.auth, self.name)
+        if self.body_type not in (None, "json", "form", "urlencoded"):
+            raise ConfigurationError(
+                f"Step '{self.name}': invalid body_type '{self.body_type}'. Must be json, form or urlencoded."
+            )
         if self.unique_fields:
             for field_path, gen_type in self.unique_fields.items():
                 # Allow pan-p, pan-c etc. to control PAN's 4th character

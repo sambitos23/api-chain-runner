@@ -13,22 +13,35 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import secrets
 import tempfile
 import threading
-from datetime import datetime
+import time
+import uuid
+from datetime import datetime, timezone
 
 import yaml
-from flask import Blueprint, jsonify, render_template, request
+from flask import Blueprint, Response, jsonify, render_template, request
+
+from api_chain_runner.models import ConfigurationError, normalize_auth
 
 bp = Blueprint("requests_space", __name__)
 
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
-BODY_MODES = ("none", "json", "form", "urlencoded")
+BODY_MODES = ("none", "json", "raw", "form", "urlencoded")
+RAW_TYPES = ("text", "xml", "html", "javascript")
+RAW_CONTENT_TYPES = {
+    "text": "text/plain",
+    "xml": "application/xml",
+    "html": "text/html",
+    "javascript": "application/javascript",
+}
 MAX_HISTORY = 50
 MAX_ROWS = 100
 MAX_NAME = 120
+MAX_DESCRIPTION = 1000
 MAX_URL = 8000
 MAX_BODY = 1_000_000
 MAX_REQUESTS_PER_COLLECTION = 500
@@ -36,6 +49,7 @@ MAX_REQUESTS_PER_COLLECTION = 500
 _COLLECTION_ID = re.compile(r"^c_[0-9a-f]{8}$")
 _REQUEST_ID = re.compile(r"^r_[0-9a-f]{8}$")
 _ENV_REF = re.compile(r"\$\{ENV:([A-Za-z_][A-Za-z0-9_]*)\}")  # left over after substitution = not set
+_PM_VAR_REF = re.compile(r"\{\{\s*(\$?[A-Za-z_][A-Za-z0-9_.-]*)\s*\}\}")
 _lock = threading.Lock()
 
 
@@ -81,6 +95,24 @@ def _collection_path(cid: str) -> str:
     return os.path.join(_collections_dir(), cid + ".yaml")
 
 
+def _clean_collection_auth(raw) -> dict | None:
+    try:
+        return normalize_auth(raw)
+    except ConfigurationError as exc:
+        raise StoreError(str(exc)) from None
+
+
+def _clean_description(value) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise StoreError("description must be text")
+    value = value.strip()
+    if len(value) > MAX_DESCRIPTION:
+        raise StoreError(f"description must be at most {MAX_DESCRIPTION} characters")
+    return value
+
+
 def _read_collection(cid: str) -> dict:
     path = _collection_path(cid)
     if not os.path.isfile(path):
@@ -90,15 +122,31 @@ def _read_collection(cid: str) -> dict:
     if not isinstance(data, dict):
         raise StoreError(f"collection file {os.path.basename(path)} is not valid")
     requests_ = data.get("requests") if isinstance(data.get("requests"), list) else []
-    return {
+    col = {
         "id": cid,
         "name": str(data.get("name") or "Untitled collection"),
+        "description": _clean_description(data.get("description")),
+        "headers": _clean_rows(data.get("headers"), "headers"),
+        "variables": _clean_rows(data.get("variables"), "variables"),
         "requests": [_clean_request(r, keep_id=True) for r in requests_ if isinstance(r, dict)],
     }
+    auth = _clean_collection_auth(data.get("auth"))
+    if auth:
+        col["auth"] = auth
+    return col
 
 
 def _write_collection(col: dict) -> None:
-    doc = {"id": col["id"], "name": col["name"], "requests": col["requests"]}
+    doc: dict = {"id": col["id"], "name": col["name"]}
+    if col.get("description"):
+        doc["description"] = col["description"]
+    if col.get("auth"):
+        doc["auth"] = col["auth"]
+    if col.get("headers"):
+        doc["headers"] = col["headers"]
+    if col.get("variables"):
+        doc["variables"] = col["variables"]
+    doc["requests"] = col["requests"]
     _atomic_write(_collection_path(col["id"]), yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
 
 
@@ -154,6 +202,33 @@ def _clean_rows(rows, what: str, files: bool = False, keep_upload: bool = False)
     return out
 
 
+def _clean_request_auth(raw) -> dict | None:
+    if isinstance(raw, dict) and str(raw.get("type") or "").strip().lower() == "inherit":
+        return {"type": "inherit"}
+    try:
+        return normalize_auth(raw)
+    except ConfigurationError as exc:
+        raise StoreError(str(exc)) from None
+
+
+def _clean_settings(raw) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    timeout = raw.get("timeout", 30)
+    try:
+        timeout = float(timeout)
+    except (TypeError, ValueError):
+        raise StoreError("timeout must be a number") from None
+    if not (1 <= timeout <= 300):
+        raise StoreError("timeout must be between 1 and 300 seconds")
+    timeout_val = int(timeout) if timeout.is_integer() else round(timeout, 2)
+    follow_redirects = raw.get("follow_redirects", True) is not False
+    verify_ssl = raw.get("verify_ssl", True) is not False
+    if timeout_val == 30 and follow_redirects and verify_ssl:
+        return None
+    return {"timeout": timeout_val, "follow_redirects": follow_redirects, "verify_ssl": verify_ssl}
+
+
 def _clean_request(data, keep_id: bool = False, keep_upload: bool = False) -> dict:
     if not isinstance(data, dict):
         raise StoreError("request must be an object")
@@ -172,6 +247,20 @@ def _clean_request(data, keep_id: bool = False, keep_upload: bool = False) -> di
     out = {"name": _clean_name(data.get("name"), "Untitled request"), "method": method, "url": url.strip(),
            "headers": _clean_rows(data.get("headers"), "headers"), "body_mode": body_mode, "body": body,
            "fields": _clean_rows(data.get("fields"), "fields", files=True, keep_upload=keep_upload)}
+    if body_mode == "raw":
+        raw_type = str(data.get("raw_type") or "text").lower()
+        if raw_type not in RAW_TYPES:
+            raise StoreError(f"raw_type must be one of {', '.join(RAW_TYPES)}")
+        out["raw_type"] = raw_type
+    params = _clean_rows(data.get("params"), "params")
+    if params:
+        out["params"] = params
+    auth = _clean_request_auth(data.get("auth"))
+    if auth:
+        out["auth"] = auth
+    settings = _clean_settings(data.get("settings"))
+    if settings:
+        out["settings"] = settings
     rid = data.get("id")
     if keep_id:
         out = {"id": rid if isinstance(rid, str) and _REQUEST_ID.match(rid) else _new_id("r"), **out}
@@ -198,15 +287,35 @@ def list_collections() -> list[dict]:
 
 def create_collection(name) -> dict:
     with _lock:
-        col = {"id": _new_id("c"), "name": _clean_name(name, "New collection"), "requests": []}
+        col = {"id": _new_id("c"), "name": _clean_name(name, "New collection"), "description": "",
+               "headers": [], "variables": [], "requests": []}
         _write_collection(col)
     return col
 
 
 def rename_collection(cid: str, name) -> dict:
+    return update_collection(cid, {"name": name})
+
+
+def update_collection(cid: str, data) -> dict:
+    if not isinstance(data, dict):
+        raise StoreError("collection update must be an object")
     with _lock:
         col = _read_collection(cid)
-        col["name"] = _clean_name(name, col["name"])
+        if "name" in data:
+            col["name"] = _clean_name(data.get("name"), col["name"])
+        if "description" in data:
+            col["description"] = _clean_description(data.get("description"))
+        if "auth" in data:
+            auth = _clean_collection_auth(data.get("auth"))
+            if auth:
+                col["auth"] = auth
+            else:
+                col.pop("auth", None)
+        if "headers" in data:
+            col["headers"] = _clean_rows(data.get("headers"), "headers")
+        if "variables" in data:
+            col["variables"] = _clean_rows(data.get("variables"), "variables")
         _write_collection(col)
     return col
 
@@ -266,12 +375,98 @@ def add_history(entry: dict) -> None:
         _atomic_write(_history_path(), json.dumps(items[:MAX_HISTORY], ensure_ascii=False))
 
 
+def delete_history_entry(hid: str) -> None:
+    with _lock:
+        items = list_history()
+        kept = [i for i in items if i.get("id") != hid]
+        if len(kept) != len(items):
+            _atomic_write(_history_path(), json.dumps(kept, ensure_ascii=False))
 def clear_history() -> None:
     with _lock:
         if os.path.isfile(_history_path()):
             os.unlink(_history_path())
 
 
+# ── Import and flow conversion ────────────────────────────────────────
+def import_text(text) -> dict:
+    """Read Postman / OpenAPI / cURL text. A cURL command comes back as one unsaved request; the others
+    are saved as a new collection."""
+    from api_chain_runner.ui.requests_import import ImportFailed, parse_import
+    try:
+        parsed = parse_import(text)
+    except ImportFailed as exc:
+        raise StoreError(str(exc)) from None
+    warnings = list(parsed["warnings"])
+    requests = []
+    for raw in parsed["requests"]:
+        try:
+            requests.append(_clean_request(raw, keep_id=parsed["kind"] != "curl"))
+        except StoreError as exc:
+            warnings.append(f"{raw.get('name', 'A request')} was skipped: {exc}")
+    if not requests:
+        raise StoreError("Nothing could be imported.")
+    out = {"kind": parsed["kind"], "warnings": warnings, "variables": parsed["variables"]}
+    if parsed["kind"] == "curl":
+        return {**out, "request": requests[0]}
+    return {**out, "collection": create_collection_with(
+        parsed["name"],
+        requests,
+        auth=parsed.get("collection_auth"),
+        variables=parsed.get("collection_variables"),
+        description=parsed.get("description", ""),
+    )}
+
+
+def create_collection_with(name, requests: list[dict], *, auth: dict | None = None,
+                           variables: list[dict] | None = None, description: str = "") -> dict:
+    """Save already-cleaned requests (with ids) as a new collection."""
+    with _lock:
+        col: dict = {
+            "id": _new_id("c"),
+            "name": _clean_name(name, "Imported collection"),
+            "description": _clean_description(description),
+            "headers": [],
+            "variables": _clean_rows(variables, "variables"),
+            "requests": requests[:MAX_REQUESTS_PER_COLLECTION],
+        }
+        cleaned_auth = _clean_collection_auth(auth)
+        if cleaned_auth:
+            col["auth"] = cleaned_auth
+        _write_collection(col)
+    return col
+def create_flow_from_collection(cid: str, name, folder) -> dict:
+    """Write the collection's requests, in order, as a new flow YAML in the flow directory."""
+    from api_chain_runner.ui import server
+    from api_chain_runner.ui.requests_import import collection_to_steps
+    col = _read_collection(cid)
+    if not col["requests"]:
+        raise StoreError("This collection has no requests to turn into a flow.")
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(name or col["name"]).strip()).strip("._")
+    safe = re.sub(r"\.ya?ml$", "", safe, flags=re.IGNORECASE)[:80]
+    if not safe:
+        raise StoreError("Enter a name for the flow.")
+    root = os.path.realpath(server._flow_dir)
+    target_dir = os.path.realpath(os.path.join(root, str(folder or "").strip().strip("/")))
+    if target_dir != root and not target_dir.startswith(root + os.sep):
+        raise StoreError("That folder is outside the flow directory.")
+    if not os.path.isdir(target_dir):
+        raise StoreError("That folder does not exist.")
+    path = os.path.join(target_dir, safe + ".yaml")
+    if os.path.exists(path) or os.path.exists(os.path.join(target_dir, safe + ".yml")):
+        raise StoreError(f"A flow named '{safe}' already exists there. Pick another name.")
+    steps, warnings = collection_to_steps(
+        col["requests"],
+        collection_auth=col.get("auth"),
+        collection_headers=col.get("headers"),
+    )
+    dumped = yaml.dump({"chain": steps}, default_flow_style=False, allow_unicode=True, sort_keys=False,
+                       default_style='"', Dumper=server._FlowDumper)
+    try:
+        with open(path, "x", encoding="utf-8") as fh:
+            fh.write(server._format_yaml_for_readability(dumped))
+    except OSError as exc:
+        raise StoreError(f"Could not write the flow: {exc}") from None
+    return {"path": os.path.relpath(path, root).replace(os.sep, "/"), "steps": len(steps), "warnings": warnings}
 # ── Sending ───────────────────────────────────────────────────────────
 
 def _safe_upload_name(name: str) -> str:
@@ -316,6 +511,64 @@ def send(spec: dict, uploads=None) -> dict:
         return _send(spec, uploads or {}, tmp)
 
 
+def _dynamic_var(name: str) -> str | None:
+    if name == "$guid":
+        return str(uuid.uuid4())
+    if name == "$timestamp":
+        return str(int(time.time()))
+    if name == "$isoTimestamp":
+        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    if name == "$randomInt":
+        return str(random.randint(0, 1000))
+    return None
+
+
+def _sub_vars(value, col_vars: dict[str, str], _substitute_env_vars):
+    """Resolve ``${ENV:NAME}``, ``{{var}}``, and Postman ``{{$...}}`` dynamic variables."""
+    if isinstance(value, str):
+        def repl_pm(m: re.Match) -> str:
+            key = m.group(1)
+            if key.startswith("$"):
+                dyn = _dynamic_var(key)
+                return dyn if dyn is not None else m.group(0)
+            if key in col_vars:
+                return col_vars[key]
+            env_key = re.sub(r"[^A-Za-z0-9_]", "_", key)
+            if key in os.environ:
+                return os.environ[key]
+            if env_key in os.environ:
+                return os.environ[env_key]
+            return m.group(0)
+
+        out = _PM_VAR_REF.sub(repl_pm, value)
+        out = _substitute_env_vars(out)
+        if col_vars:
+            out = _ENV_REF.sub(lambda m: col_vars.get(m.group(1), m.group(0)), out)
+        return out
+    if isinstance(value, list):
+        return [_sub_vars(v, col_vars, _substitute_env_vars) for v in value]
+    if isinstance(value, dict):
+        return {k: _sub_vars(v, col_vars, _substitute_env_vars) for k, v in value.items()}
+    return value
+
+
+def _merge_headers(col_headers: list[dict], req_headers: list[dict]) -> dict[str, str]:
+    merged: dict[str, str] = {}
+    lower_to_key: dict[str, str] = {}
+    for row in list(col_headers or []) + list(req_headers or []):
+        if not row.get("enabled", True):
+            continue
+        key = row.get("key", "").strip()
+        if not key:
+            continue
+        low = key.lower()
+        if low in lower_to_key and lower_to_key[low] != key:
+            merged.pop(lower_to_key[low], None)
+        lower_to_key[low] = key
+        merged[key] = row.get("value", "")
+    return merged
+
+
 def _send(spec: dict, uploads, tmp_dir: str) -> dict:
     from api_chain_runner.executor import StepExecutor
     from api_chain_runner.generator import UniqueDataGenerator
@@ -329,30 +582,64 @@ def _send(spec: dict, uploads, tmp_dir: str) -> dict:
     req = _clean_request(spec, keep_upload=True)
     if not req["url"]:
         raise StoreError("Enter a URL to send")
+    col = None
+    cid = spec.get("collection_id") if isinstance(spec, dict) else None
+    if isinstance(cid, str) and _COLLECTION_ID.match(cid):
+        try:
+            col = _read_collection(cid)
+        except NotFound:
+            col = None
     files = _file_fields(req, uploads, tmp_dir)
     for path in server._env_candidates():
         _load_env_file(path)
-    headers = {h["key"].strip(): h["value"] for h in req["headers"] if h["enabled"] and h["key"].strip()}
+    headers = _merge_headers(col.get("headers", []) if col else [], req["headers"])
     payload = None
+    body_type = {"form": "form", "urlencoded": "urlencoded", "raw": "raw"}.get(req["body_mode"])
     if req["body_mode"] == "json" and req["body"].strip():
         try:
             payload = json.loads(req["body"])
         except ValueError as exc:
             raise StoreError(f"Body must be valid JSON: {exc}") from None
+    elif req["body_mode"] == "raw":
+        payload = req["body"]
+        if not any(k.lower() == "content-type" for k in headers):
+            headers["Content-Type"] = RAW_CONTENT_TYPES.get(req.get("raw_type", "text"), "text/plain")
     elif req["body_mode"] in ("form", "urlencoded"):
         payload = {f["key"].strip(): f["value"] for f in req["fields"]
                    if f["enabled"] and f["key"].strip() and f.get("type") != "file"} or None
         # The HTTP client sets Content-Type itself (multipart boundary / urlencoded).
         headers = {k: v for k, v in headers.items() if k.lower() != "content-type"}
-    url, headers, payload = (_substitute_env_vars(v) for v in (req["url"], headers, payload))
-    missing = sorted(set(_ENV_REF.findall(json.dumps([url, headers, payload], default=str))))
-    if missing:
+
+    auth = req.get("auth")
+    if isinstance(auth, dict) and auth.get("type") == "inherit":
+        auth = col.get("auth") if col else None
+
+    col_vars = {
+        v["key"].strip(): v["value"]
+        for v in (col.get("variables", []) if col else [])
+        if v.get("enabled", True) and v.get("key", "").strip()
+    }
+    url, headers, payload, auth = (_sub_vars(v, col_vars, _substitute_env_vars) for v in (req["url"], headers, payload, auth))
+    serialized = json.dumps([url, headers, payload, auth], default=str)
+    missing_env = set(_ENV_REF.findall(serialized))
+    missing_pm = {m for m in _PM_VAR_REF.findall(serialized) if not m.startswith("$")}
+    if missing_env and not missing_pm:
+        missing = sorted(missing_env)
         names = ", ".join(missing)
         raise StoreError(f"Environment variable{'s' if len(missing) > 1 else ''} not set: {names}. "
                          "Add {} with the Environment button.".format("them" if len(missing) > 1 else "it"))
+    missing = sorted(missing_env | missing_pm)
+    if missing:
+        names = ", ".join(missing)
+        raise StoreError(f"Variable{'s' if len(missing) > 1 else ''} not set: {names}. "
+                         "Add {} in Collection Settings or Environment.".format("them" if len(missing) > 1 else "it"))
+    settings = req.get("settings") or {}
     step = StepDefinition(
         name=req["name"], method=req["method"], url=url, headers=headers, payload=payload, files=files or None,
-        body_type={"form": "form", "urlencoded": "urlencoded"}.get(req["body_mode"]), retry=False,
+        body_type=body_type, auth=auth, retry=False,
+        timeout=settings.get("timeout", 30),
+        follow_redirects=settings.get("follow_redirects", True),
+        verify_ssl=settings.get("verify_ssl", True),
     )
     store = ResponseStore()
     resolver = ReferenceResolver(store)
@@ -415,11 +702,47 @@ def api_collection(cid):
         if request.method == "DELETE":
             delete_collection(cid)
             return jsonify({"success": True})
-        return jsonify(rename_collection(cid, (request.get_json(silent=True) or {}).get("name")))
+        return jsonify(update_collection(cid, request.get_json(silent=True) or {}))
     except StoreError as exc:
         return _fail(exc)
 
 
+@bp.route("/api/collections/<cid>/export")
+def api_export_collection(cid):
+    from api_chain_runner.ui.requests_import import export_collection_postman
+    try:
+        col = _read_collection(cid)
+    except StoreError as exc:
+        return _fail(exc)
+    doc = export_collection_postman(col)
+    payload = json.dumps(doc, indent=2, ensure_ascii=False)
+    if request.args.get("download") == "1":
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", col["name"]).strip("._") or "collection"
+        return Response(
+            payload,
+            mimetype="application/json",
+            headers={"Content-Disposition": f'attachment; filename="{safe}.postman_collection.json"'},
+        )
+    return Response(payload, mimetype="application/json")
+
+
+@bp.route("/api/requests/import", methods=["POST"])
+def api_import():
+    if (bad := _guard()):
+        return bad
+    try:
+        return jsonify(import_text((request.get_json(silent=True) or {}).get("text"))), 201
+    except StoreError as exc:
+        return _fail(exc)
+@bp.route("/api/collections/<cid>/flow", methods=["POST"])
+def api_collection_to_flow(cid):
+    if (bad := _guard()):
+        return bad
+    body = request.get_json(silent=True) or {}
+    try:
+        return jsonify(create_flow_from_collection(cid, body.get("name"), body.get("folder"))), 201
+    except StoreError as exc:
+        return _fail(exc)
 @bp.route("/api/collections/<cid>/requests", methods=["POST"])
 def api_add_request(cid):
     if (bad := _guard()):
@@ -456,6 +779,12 @@ def api_clear_history():
     return jsonify({"success": True})
 
 
+@bp.route("/api/requests/history/<hid>", methods=["DELETE"])
+def api_delete_history_entry(hid):
+    if (bad := _guard()):
+        return bad
+    delete_history_entry(hid)
+    return jsonify({"success": True})
 def _record_send(spec, status_code: int, success: bool, duration_ms, error=None) -> None:
     """Add one send to the history. It is a convenience, so a bad spec or a read-only home folder never fails the send."""
     try:

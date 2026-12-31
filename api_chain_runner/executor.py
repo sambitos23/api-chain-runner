@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import mimetypes
 import time
@@ -10,7 +11,7 @@ from pathlib import Path
 import requests
 from api_chain_runner.generator import UniqueDataGenerator
 from api_chain_runner.logger import ResultLogger
-from api_chain_runner.models import LogEntry, StepDefinition, StepResult
+from api_chain_runner.models import ConfigurationError, LogEntry, StepDefinition, StepResult, normalize_auth
 from api_chain_runner.net import prefer_ipv4
 from api_chain_runner.pause import PauseController, RunStopped
 from api_chain_runner.resolver import ReferenceResolver
@@ -328,6 +329,10 @@ class StepExecutor:
         resolved_headers = self.resolver.resolve(step.headers)
         resolved_payload = self.resolver.resolve(step.payload) if step.payload else None
 
+        # Phase 1b: turn the step's auth block into a header, a query parameter or a digest handler
+        resolved_headers, auth_params, http_auth = self._apply_auth(
+            resolved_headers, self.resolver.resolve(step.auth) if step.auth else None)
+
         # Phase 2: Generate unique fields if specified
         if resolved_payload and step.unique_fields:
             resolved_payload = self.generator.apply(resolved_payload, step.unique_fields)
@@ -341,8 +346,16 @@ class StepExecutor:
                 "method": step.method,
                 "url": resolved_url,
                 "headers": resolved_headers,
-                "timeout": 30,
+                "timeout": step.timeout,
             }
+            if not step.follow_redirects:
+                request_kwargs["allow_redirects"] = False
+            if not step.verify_ssl:
+                request_kwargs["verify"] = False
+            if auth_params:
+                request_kwargs["params"] = auth_params
+            if http_auth is not None:
+                request_kwargs["auth"] = http_auth
 
             opened_files = []
             form_mode = step.body_type == "form"
@@ -374,6 +387,12 @@ class StepExecutor:
                         request_kwargs["data"] = resolved_payload
             elif step.body_type == "urlencoded":
                 request_kwargs["data"] = resolved_payload
+            elif step.body_type == "raw":
+                if resolved_payload is not None:
+                    request_kwargs["data"] = (
+                        resolved_payload if isinstance(resolved_payload, (str, bytes))
+                        else str(resolved_payload)
+                    )
             else:
                 request_kwargs["json"] = resolved_payload
 
@@ -423,6 +442,45 @@ class StepExecutor:
             self._log_result(step, result)
 
         return result
+
+    @staticmethod
+    def _apply_auth(headers: dict, auth: dict | None):
+        """Return ``(headers, query_params, http_auth)`` for a resolved ``auth`` block.
+
+        A header you set yourself wins over the one auth would add, so a step can still override it.
+        """
+        headers = dict(headers or {})
+        if not auth:
+            return headers, None, None
+        try:
+            auth = normalize_auth(auth)
+        except ConfigurationError:
+            return headers, None, None  # nothing usable after resolving; the request goes out without auth
+        if not auth:
+            return headers, None, None
+
+        def has(name: str) -> bool:
+            return any(k.lower() == name.lower() for k in headers)
+
+        kind = auth["type"]
+        if kind == "bearer" and not has("Authorization"):
+            headers["Authorization"] = f"Bearer {auth['token']}"
+        elif kind == "basic" and not has("Authorization"):
+            pair = f"{auth['username']}:{auth['password']}".encode("utf-8")
+            headers["Authorization"] = "Basic " + base64.b64encode(pair).decode("ascii")
+        elif kind == "digest":
+            from requests.auth import HTTPDigestAuth
+            return headers, None, HTTPDigestAuth(auth["username"], auth["password"])
+        elif kind == "apikey":
+            if auth["in"] == "query":
+                return headers, {auth["key"]: auth["value"]}, None
+            if auth["in"] == "cookie":
+                existing = next((k for k in headers if k.lower() == "cookie"), None)
+                pair = f"{auth['key']}={auth['value']}"
+                headers[existing or "Cookie"] = f"{headers[existing]}; {pair}" if existing else pair
+            elif not has(auth["key"]):
+                headers[auth["key"]] = auth["value"]
+        return headers, None, None
 
     def _log_result(self, step: StepDefinition, result: StepResult) -> None:
         """Write a single result entry to the logger."""

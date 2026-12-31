@@ -208,10 +208,10 @@ print(f"{result.passed}/{result.total_steps} steps passed")
 
 | Page | What you can do |
 | --- | --- |
-| **Dashboard** | Browse flows by folder, search with `/`, create a new flow. |
+| **Dashboard** | Browse flows by folder, search with `/`, create a new flow. Each flow has a **…** menu: rename, duplicate, export, delete. |
 | **Flow** | Flowchart of the steps. Run the chain or only selected steps, retry a failed step, stop a run, add a step anywhere, edit a step in a drawer or the whole YAML. |
 | **Request panel** | Send one step on its own, Postman-style: params, headers, JSON / form-data / urlencoded body, response with status, time and size, Copy cURL. |
-| **Requests** | A Postman-style workspace for single APIs: saved collections, history, status lights, Copy cURL. |
+| **Requests** | A Postman-style workspace for single APIs: collections, history, auth, import from Postman / OpenAPI / cURL, turn a collection into a flow. |
 | **Test cases** | A table of cases × steps: change values per case, set expectations, run many cases in parallel, re-run the failed ones. |
 | **Batch** | Tick flows and run them together (all at once, or 1, 3 or 5 at a time). |
 | **Environment** | View, add and edit `.env` variables with values masked. |
@@ -275,6 +275,8 @@ chain:
 | `method` | No* | string | HTTP method (`GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`) — *required unless `manual: true` |
 | `headers` | No | dict | Request headers as key-value pairs |
 | `payload` | No | dict | JSON request body |
+| `body_type` | No | string | How `payload` is sent: `json` (default), `form` (multipart) or `urlencoded` |
+| `auth` | No | object | `{type: bearer\|basic\|apikey\|digest, ...}`; adds the header or query parameter for you. See [Auth and body type](#auth-and-body-type) |
 | `files` | No | dict | File uploads as `field_name: file_path` pairs (multipart/form-data) |
 | `unique_fields` | No | dict | Auto-generate unique values — `dotted.path: type` where type is `email`, `pan`, `mobile`, or `udyam` |
 | `extract` | No | dict | Extract values from response (legacy, use `eval_keys` instead) |
@@ -551,6 +553,31 @@ Upload files as multipart/form-data:
   files:
     file: "path/to/document.pdf"
 ```
+
+### Auth and body type
+`auth` adds the header or query parameter for you, so you do not hand-build `Authorization`. `body_type` says how `payload` is sent.
+```yaml
+- name: me
+  url: "https://api.example.com/me"
+  method: GET
+  auth:
+    type: bearer                 # bearer | basic | apikey | digest
+    token: "${login.token}"      # ${ENV:NAME} and ${step.key} both work
+
+- name: profile_form
+  url: "https://api.example.com/profile"
+  method: POST
+  body_type: form                # json (default) | form (multipart) | urlencoded
+  payload: {name: Jane}
+  auth: {type: apikey, key: X-API-Key, value: "${ENV:API_KEY}", in: header}   # in: header | query | cookie
+```
+| `auth.type` | Fields |
+| --- | --- |
+| `bearer` | `token` |
+| `basic`, `digest` | `username`, `password` |
+| `apikey` | `key`, `value`, `in` (`header` by default, or `query`, `cookie`) |
+
+A header you set yourself in `headers` wins over the one `auth` would add. `files` always make the request multipart. In the web UI, open a step and use **Auth** and **Body Type** in the drawer.
 
 ### Polling
 
@@ -900,6 +927,7 @@ This opens a local web server at `http://127.0.0.1:5656` with:
 - **Add Step on Hover** — hover any step card to insert a new step right after it (API request or manual step)
 - **Step List in the Sidebar** — every step of the open flow is listed with its method; click one to jump to it and open the request panel
 - **Request Panel** — a Postman-style window that sends just one step: edit the method, URL, params, headers and body (JSON, form-data with file uploads, or urlencoded), then see the response with highlighted JSON, status, time, size and headers
+- **Flow menu (…)** — on every flow card and in the top bar of the flow, Test cases, Documentation and editor pages: **Rename**, **Duplicate** (copies the flow, its docs and its test cases), **Export** (opens its own dropdown: Postman collection, OpenAPI 3 as JSON or YAML, a cURL script, the flow file, or **Save in Requests** as a collection), and **Delete flow** (asks first; removes the flow with its docs and test cases files)
 - **Requests Page** — a separate Postman-style space (sidebar → **Requests**) for testing single APIs that are not part of any flow, saved in collections on your computer
 - **Batch page** — sidebar → **Batch** (`/batch`) lists every flow with a checkbox: tick some (or **Select failed**), choose how many run at once (All, 1, 3 or 5) and press **Run selected**. Each row shows its progress and how many steps failed; manual steps open the same popup as a normal run, and the runs keep going if you open a flow and come back
 - **Stop a Run** — a **Stop** button ends the run at the current step (even mid-polling or on a manual step) and shows the report of everything that ran so far, ready to export
@@ -959,7 +987,7 @@ Click a step in the sidebar's **Steps** list to open a Postman-style request pan
 
 #### Requests page (single APIs in collections)
 
-**Requests** in the sidebar (`/requests`) is a space for trying out any API on its own, like Postman. It is separate from flows: nothing here reads or changes your flow files.
+**Requests** in the sidebar (`/requests`) is a space for trying out any API on its own, like Postman. Collections and history stay separate from your flows. The only time a flow file is written is when you choose **Turn into a flow** on a collection.
 
 - **Collections:** group saved requests in collections. Create, rename and delete collections from the list; hover a collection for its buttons. Filter by name, URL or method.
 - **Request:** name, method, URL and **Send** (`Ctrl/Cmd + Enter`). **Params** stay in sync with the URL, **Headers** have an on/off checkbox per row, and **Body** can be None, JSON (validity check and **Beautify**), Form-data or x-www-form-urlencoded.
@@ -968,7 +996,10 @@ Click a step in the sidebar's **Steps** list to open a Postman-style request pan
 - **Response:** status, time and size in the response header, then the body (highlighted JSON, Wrap, Copy) and headers.
 - **Signal trace:** a dotted line under the URL bar waves while a request is sending, then shows a heartbeat. The further right the spike, the slower the response (up to 2 s).
 - **Status lights:** each saved request shows a dot with the result of its last send: green for 2xx, orange for 4xx, red for 5xx or no response, grey if not sent yet.
-- **History:** the last 50 sends. Click one to open it as a new, unsaved request. **Clear history** removes them.
+- **Auth:** the **Auth** tab takes Bearer token, Basic, API key (header, query or cookie) or Digest. Values may use `${ENV:NAME}`. The header or parameter is added when you send, and **cURL** includes it.
+- **History:** the last 50 sends. Click one to open it as a new, unsaved request, or use its trash icon to remove just that one. **Clear history** removes them all.
+- **Import:** the **Import** button reads a Postman collection (v2.x JSON), an OpenAPI 3 / Swagger 2 spec (JSON or YAML) or a cURL command, pasted or chosen from a file. Postman and OpenAPI become a new collection; a cURL command opens in the editor. Auth comes across too: Postman bearer, basic, API key, digest and OAuth 2 (its access token) and OpenAPI `securitySchemes` (http bearer / basic / digest, apiKey, oauth2, openIdConnect) become the request's Auth, with `${ENV:...}` placeholders named after the scheme. Other types (OAuth 1, AWS Signature, Hawk, NTLM, mutual TLS) are listed as left out. Postman `{{variables}}` become `${ENV:NAME}` (collection variables that have a value are filled in), and the page lists the names to set in the Environment. OpenAPI requests get example bodies built from the schema and use `${ENV:BASE_URL}` when the spec has no absolute server URL.
+- **Turn into a flow:** the flow icon on a collection writes its requests, in order, as the steps of a new flow YAML (pick a name and folder). Disabled headers and fields are left out, JSON bodies become `payload`, form bodies set `body_type: form` or `urlencoded` (`files` for uploads), and Auth becomes the step's `auth`. Steps are not linked to each other; add `extract` or `${step.key}` references in the flow editor.
 - `${ENV:NAME}` values come from your environment and `.env` files. If one is not set, the page says which one instead of sending. References to flow steps (`${step.key}`) are not available here.
 - **Storage:** collections are YAML files in `~/.api_chain_runner/collections/` and history is `~/.api_chain_runner/history.json`. Set `ACR_REQUESTS_DIR` to use another folder. Values you type, such as tokens in headers, are saved as typed, so prefer `${ENV:NAME}` for secrets.
 

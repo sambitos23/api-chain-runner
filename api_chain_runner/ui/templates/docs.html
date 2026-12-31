@@ -57,6 +57,7 @@
                 <a href="/">Flows</a><span class="bc-sep">/</span>
                 <a href="/flow/{{ flow_path }}">{{ flow_name }}</a><span class="bc-sep">/</span>
                 <span>Docs</span>
+                <button type="button" id="flow-menu-btn" class="flow-menu-btn is-crumb" data-flow-path="{{ flow_path }}" data-flow-name="{{ flow_name }}" aria-haspopup="menu" aria-expanded="false" title="More actions" aria-label="More actions for this flow"><svg class="icon icon-sm"><use href="#i-more"/></svg></button>
             </div>
             <div class="topbar-actions">
                 <button id="edit-toggle" class="btn btn-subtle"><svg class="icon icon-sm"><use href="#i-edit"/></svg> Edit</button>
@@ -174,5 +175,6 @@
     <script src="{{ url_for('static', filename='env.js') }}"></script>
     <script src="{{ url_for('static', filename='about.js') }}"></script>
     <script src="{{ url_for('static', filename='docs.js') }}"></script>
+    <script src="{{ url_for('static', filename='flow-menu.js') }}"></script>
 </body>
 </html>

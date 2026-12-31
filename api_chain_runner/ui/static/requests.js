@@ -11,10 +11,15 @@
         where: $("rq-where"), dirty: $("rq-dirty"), name: $("rq-name"), method: $("rq-method"), url: $("rq-url"),
         send: $("rq-send"), sendLabel: $("rq-send-label"), save: $("rq-save"), duplicate: $("rq-duplicate"),
         del: $("rq-delete"), curl: $("rq-curl"), body: $("rq-body"), jsonState: $("rq-json-state"),
-        beautify: $("rq-beautify"), status: $("rq-stat-status"), statusText: $("rq-stat-status-text"),
+        beautify: $("rq-beautify"), rawType: $("rq-raw-type"),
+        setTimeout: $("rq-set-timeout"), setRedirects: $("rq-set-redirects"), setSsl: $("rq-set-ssl"),
+        status: $("rq-stat-status"), statusText: $("rq-stat-status-text"),
         time: $("rq-stat-time"), timeUnit: $("rq-stat-time-unit"), size: $("rq-stat-size"), sizeUnit: $("rq-stat-size-unit"),
         resolved: $("rq-resolved"), response: $("rq-response"),
-        respHeaders: $("rq-resp-headers"), wrap: $("rq-wrap"), copy: $("rq-copy"), toast: $("rq-toast"),
+        respHeaders: $("rq-resp-headers"), respCookies: $("rq-resp-cookies"),
+        respRaw: $("rq-resp-raw"), respDownload: $("rq-resp-download"),
+        respSearchBar: $("rq-resp-search-bar"), respSearch: $("rq-resp-search"), respMatches: $("rq-resp-matches"),
+        wrap: $("rq-wrap"), copy: $("rq-copy"), toast: $("rq-toast"),
         live: $("rq-live"), liveText: $("rq-live-text"), scope: $("rq-scope"), scopeLabel: $("rq-scope-label"),
     };
     const METHOD_CLASS = (m) => `m-${String(m || "GET").toUpperCase()}`;
@@ -33,12 +38,13 @@
     let storePath = "";
     let cur = { colId: null, reqId: null, data: blank(), snapshot: "" };
     let lastResult = null;
+    let respRawMode = false;
     let sending = false;
     let collapsed = new Set(readJSON(COLLAPSED_KEY, []));
     let picked = new WeakMap(); // form-data row -> File chosen in the browser
 
     function blank() {
-        return { name: "Untitled request", method: "GET", url: "", headers: [], body_mode: "none", body: "", fields: [] };
+        return { name: "Untitled request", method: "GET", url: "", params: [], headers: [], body_mode: "none", raw_type: "text", body: "", fields: [] };
     }
     function readJSON(key, fallback) {
         try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch (_) { return fallback; }
@@ -72,8 +78,9 @@
     // ── Dialog (prompt / pick collection / confirm) ───────────────
     const dlg = { el: $("rq-dialog"), title: $("rq-dialog-title"), body: $("rq-dialog-body"), ok: $("rq-dialog-ok"),
                   cancel: $("rq-dialog-cancel"), close: $("rq-dialog-close"), done: null };
-    function openDialog({ title, okLabel = "OK", danger = false, html = "", read = () => true }) {
+    function openDialog({ title, okLabel = "OK", danger = false, html = "", wide = false, read = () => true }) {
         if (dlg.done) dlg.done(null);
+        dlg.el.querySelector(".rq-dialog-panel").classList.toggle("is-wide", wide);
         dlg.title.textContent = title;
         dlg.body.innerHTML = html;
         dlg.ok.textContent = okLabel;
@@ -233,12 +240,14 @@
     }
     function urlWithParams(url, rows) {
         const { base, hash } = splitUrl(url);
-        const q = rows.filter((r) => r.key || r.value).map((r) => encPart(r.key, true) + (r.value || r.key ? "=" + encPart(r.value, false) : "")).join("&");
+        const q = rows.filter((r) => r.enabled !== false && (r.key || r.value))
+            .map((r) => encPart(r.key, true) + (r.value || r.key ? "=" + encPart(r.value, false) : "")).join("&");
         return base + (q ? "?" + q : "") + hash;
     }
 
     const params = kvEditor($("rq-params"), {
-        toggle: false, keyPh: "Query parameter", onChange: (rows) => {
+        toggle: true, keyPh: "Query parameter", onChange: (rows) => {
+            cur.data.params = rows;
             cur.data.url = urlWithParams(cur.data.url, rows);
             els.url.value = cur.data.url;
             changed();
@@ -249,14 +258,38 @@
 
     // ── Editor ────────────────────────────────────────────────────
     function snapshotOf(data) { return JSON.stringify(normalize(data)); }
+    function cleanAuth(a) {
+        if (!a || !a.type) return null;
+        if (a.type === "inherit") return { type: "inherit" };
+        const keep = { bearer: ["token"], basic: ["username", "password"], digest: ["username", "password"], apikey: ["key", "value", "in"] }[a.type] || [];
+        const out = { type: a.type };
+        keep.forEach((k) => { out[k] = a[k] == null ? (k === "in" ? "header" : "") : String(a[k]); });
+        return out;
+    }
+    function cleanSettings(s) {
+        if (!s) return null;
+        const timeout = Math.min(300, Math.max(1, Number(s.timeout) || 30));
+        const follow_redirects = s.follow_redirects !== false;
+        const verify_ssl = s.verify_ssl !== false;
+        if (timeout === 30 && follow_redirects && verify_ssl) return null;
+        return { timeout, follow_redirects, verify_ssl };
+    }
     function normalize(d) {
         const rows = (list) => (list || []).filter((r) => r.key.trim() || r.value.trim() || r.file_name).map((r) => {
             const out = { key: r.key, value: r.value, enabled: r.enabled !== false };
             if (r.type === "file") { out.type = "file"; if (r.file_name) out.file_name = r.file_name; }
             return out;
         });
-        return { name: d.name.trim() || "Untitled request", method: d.method, url: d.url.trim(), headers: rows(d.headers),
-                 body_mode: d.body_mode, body: d.body, fields: rows(d.fields) };
+        const out = { name: d.name.trim() || "Untitled request", method: d.method, url: d.url.trim(), headers: rows(d.headers),
+                      body_mode: d.body_mode, body: d.body, fields: rows(d.fields) };
+        if (d.body_mode === "raw") out.raw_type = d.raw_type || "text";
+        const pRows = rows(d.params);
+        if (pRows.some((r) => r.enabled === false)) out.params = pRows;
+        const auth = cleanAuth(d.auth);
+        if (auth) out.auth = auth;
+        const settings = cleanSettings(d.settings);
+        if (settings) out.settings = settings;
+        return out;
     }
     function isDirty() { return snapshotOf(cur.data) !== cur.snapshot; }
     function findSaved(colId, reqId) {
@@ -264,18 +297,28 @@
         return col ? { col, req: col.requests.find((r) => r.id === reqId) } : { col: null, req: null };
     }
 
-    function loadIntoEditor(data, colId = null, reqId = null, saved = true) {
+    function loadIntoEditor(data, colId = null, reqId = null) {
         cur = { colId, reqId, data: clone(data), snapshot: "" };
-        cur.snapshot = saved ? snapshotOf(cur.data) : snapshotOf(blank());
+        if (!cur.data.raw_type) cur.data.raw_type = "text";
+        const urlParams = paramsFromUrl(cur.data.url);
+        const disabledParams = (cur.data.params || []).filter((p) => p.enabled === false);
+        cur.data.params = [...urlParams, ...disabledParams];
+        cur.snapshot = snapshotOf(cur.data); // history entries are already stored, so they start clean
         els.name.value = cur.data.name;
         els.method.value = cur.data.method;
         els.url.value = cur.data.url;
-        params.set(paramsFromUrl(cur.data.url));
+        params.set(cur.data.params);
         headers.set(cur.data.headers);
         picked = new WeakMap();
         fields.set(cur.data.fields);
         els.body.value = cur.data.body;
+        els.rawType.value = cur.data.raw_type || "text";
+        const st = cur.data.settings || {};
+        els.setTimeout.value = st.timeout ?? 30;
+        els.setRedirects.checked = st.follow_redirects !== false;
+        els.setSsl.checked = st.verify_ssl !== false;
         setBodyMode(cur.data.body_mode, false);
+        paintAuth();
         localStorage.setItem(LAST_KEY, JSON.stringify(colId ? { colId, reqId } : {}));
         changed();
         renderCollections();
@@ -288,9 +331,11 @@
         els.duplicate.disabled = els.del.disabled = !cur.reqId;
         els.method.className = `rq-method ${METHOD_CLASS(cur.data.method)}`;
         const on = (rows) => rows.filter((r) => r.enabled !== false && r.key.trim()).length;
-        setCount("rq-count-params", paramsFromUrl(cur.data.url).filter((r) => r.key).length);
+        setCount("rq-count-params", (cur.data.params || paramsFromUrl(cur.data.url)).filter((r) => r.enabled !== false && r.key).length);
         setCount("rq-count-headers", on(cur.data.headers));
+        $("rq-count-auth").textContent = cur.data.auth && cur.data.auth.type ? "•" : "";
         $("rq-count-body").textContent = cur.data.body_mode === "none" ? "" : "•";
+        $("rq-count-settings").textContent = cleanSettings(cur.data.settings) ? "•" : "";
         validateJson();
     }
     function setCount(id, n) { $(id).textContent = n ? String(n) : ""; }
@@ -299,9 +344,21 @@
     els.method.addEventListener("change", () => { cur.data.method = els.method.value; changed(); });
     els.url.addEventListener("input", () => {
         cur.data.url = els.url.value;
-        params.set(paramsFromUrl(cur.data.url));
+        const disabled = (cur.data.params || []).filter((p) => p.enabled === false);
+        cur.data.params = [...paramsFromUrl(cur.data.url), ...disabled];
+        params.set(cur.data.params);
         changed();
     });
+    const readSettings = () => {
+        cur.data.settings = {
+            timeout: Math.min(300, Math.max(1, Number(els.setTimeout.value) || 30)),
+            follow_redirects: els.setRedirects.checked,
+            verify_ssl: els.setSsl.checked,
+        };
+        changed();
+    };
+    els.setTimeout.addEventListener("input", readSettings);
+    [els.setRedirects, els.setSsl].forEach((el) => el.addEventListener("change", readSettings));
     els.body.addEventListener("input", () => { cur.data.body = els.body.value; changed(); });
     els.body.addEventListener("keydown", (e) => {
         if (e.key !== "Tab" || e.shiftKey) return;
@@ -311,18 +368,79 @@
         changed();
     });
 
+    // Auth tab: the type picks which fields show; cur.data.auth holds only the fields of that type.
+    const authBox = $("rq-auth");
+    const inheritBox = $("rq-auth-inherit-box");
+    const inheritText = $("rq-auth-inherit-text");
+    const AUTH_LABELS = { bearer: "Bearer token", basic: "Basic auth", apikey: "API key", digest: "Digest auth" };
+    function paintAuth() {
+        const a = cur.data.auth || {};
+        authBox.querySelector("#rq-auth-type").value = a.type || "";
+        authBox.querySelectorAll("[data-auth]").forEach((el) => { el.value = a[el.dataset.auth] == null ? (el.dataset.auth === "in" ? "header" : "") : a[el.dataset.auth]; });
+        authBox.querySelectorAll(".rq-auth-field").forEach((f) => f.classList.toggle("hidden", !(a.type && f.dataset.kinds.split(" ").includes(a.type))));
+        const isInherit = a.type === "inherit";
+        $("rq-auth-none-note").classList.toggle("hidden", !!a.type);
+        inheritBox.classList.toggle("hidden", !isInherit);
+        if (isInherit) {
+            const { col } = findSaved(cur.colId, cur.reqId);
+            if (!col) {
+                inheritText.textContent = "Save this request to a collection to inherit its authorization.";
+                $("rq-edit-col-auth").classList.add("hidden");
+            } else {
+                const ca = col.auth;
+                inheritText.innerHTML = ca && ca.type
+                    ? `Using <b>${esc(AUTH_LABELS[ca.type] || ca.type)}</b> from <b>${esc(col.name)}</b>.`
+                    : `<b>${esc(col.name)}</b> has no authorization set yet.`;
+                $("rq-edit-col-auth").classList.remove("hidden");
+            }
+        }
+    }
+    $("rq-edit-col-auth").addEventListener("click", () => {
+        const { col } = findSaved(cur.colId, cur.reqId);
+        if (col) openCollectionSettings(col, "auth");
+    });
+    function readAuth() {
+        const type = authBox.querySelector("#rq-auth-type").value;
+        if (!type) return null;
+        if (type === "inherit") return { type: "inherit" };
+        const auth = { type };
+        authBox.querySelectorAll(".rq-auth-field").forEach((f) => {
+            if (!f.dataset.kinds.split(" ").includes(type)) return;
+            const el = f.querySelector("[data-auth]");
+            auth[el.dataset.auth] = el.value;
+        });
+        return auth;
+    }
+    authBox.addEventListener("input", (e) => { if (e.target.id !== "rq-auth-type") { cur.data.auth = readAuth(); changed(); } });
+    authBox.addEventListener("change", (e) => { cur.data.auth = readAuth(); paintAuth(); changed(); if (e.target.id === "rq-auth-type") { const f = authBox.querySelector(".rq-auth-field:not(.hidden) input"); if (f) f.focus(); } });
+    const RAW_CTYPES = { text: "text/plain", xml: "application/xml", html: "text/html", javascript: "application/javascript" };
     function setBodyMode(mode, mark = true) {
         cur.data.body_mode = mode;
         document.querySelectorAll("#rq-body-modes .rq-seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
-        const pane = mode === "form" || mode === "urlencoded" ? "fields" : mode;
+        const pane = mode === "form" || mode === "urlencoded" ? "fields" : mode === "raw" ? "json" : mode;
         document.querySelectorAll(".rq-bodymode").forEach((p) => p.classList.toggle("hidden", p.dataset.bodymode !== pane));
         els.beautify.classList.toggle("hidden", mode !== "json");
+        els.rawType.classList.toggle("hidden", mode !== "raw");
+        els.jsonState.classList.toggle("hidden", mode !== "json");
+        els.body.placeholder = mode === "raw" ? "Enter raw request body…" : '{ "key": "value" }';
         if (mode === "json" && !cur.data.headers.some((h) => h.key.trim().toLowerCase() === "content-type") && mark) {
             cur.data.headers.push({ key: "Content-Type", value: "application/json", enabled: true });
             headers.set(cur.data.headers);
         }
+        if (mode === "raw" && !cur.data.headers.some((h) => h.key.trim().toLowerCase() === "content-type") && mark) {
+            cur.data.headers.push({ key: "Content-Type", value: RAW_CTYPES[cur.data.raw_type || "text"] || "text/plain", enabled: true });
+            headers.set(cur.data.headers);
+        }
         if (mark) changed();
     }
+    els.rawType.addEventListener("change", () => {
+        const prev = RAW_CTYPES[cur.data.raw_type || "text"];
+        cur.data.raw_type = els.rawType.value;
+        const next = RAW_CTYPES[cur.data.raw_type] || "text/plain";
+        const ct = cur.data.headers.find((h) => h.key.trim().toLowerCase() === "content-type");
+        if (ct && ct.value === prev) { ct.value = next; headers.set(cur.data.headers); }
+        changed();
+    });
     document.querySelectorAll("#rq-body-modes .rq-seg-btn").forEach((b) => b.addEventListener("click", () => setBodyMode(b.dataset.mode)));
 
     function validateJson() {
@@ -403,7 +521,8 @@
                     </button>
                     <span class="rq-col-actions">
                         <button type="button" class="rq-icon" data-act="add" title="New request in ${esc(col.name)}" aria-label="New request in ${esc(col.name)}"><svg class="icon icon-sm"><use href="#i-plus"/></svg></button>
-                        <button type="button" class="rq-icon" data-act="rename" title="Rename collection" aria-label="Rename ${esc(col.name)}"><svg class="icon icon-sm"><use href="#i-edit"/></svg></button>
+                        <button type="button" class="rq-icon${col.auth && col.auth.type ? " is-set" : ""}" data-act="settings" title="Collection settings (Auth, Variables, Headers, Export)" aria-label="Settings for ${esc(col.name)}"><svg class="icon icon-sm"><use href="#i-sliders"/></svg></button>
+                        <button type="button" class="rq-icon" data-act="to-flow" title="Turn into a flow" aria-label="Turn ${esc(col.name)} into a flow"><svg class="icon icon-sm"><use href="#i-flow"/></svg></button>
                         <button type="button" class="rq-icon rq-icon-danger" data-act="delete-col" title="Delete collection" aria-label="Delete ${esc(col.name)}"><svg class="icon icon-sm"><use href="#i-trash"/></svg></button>
                     </span>
                 </div>
@@ -434,11 +553,14 @@
         const items = history.filter((h) => matches(q, h.request && h.request.name, h.request && h.request.url, h.request && h.request.method, h.status_code));
         if (!history.length) { els.history.innerHTML = `<div class="rq-empty-box"><p>Requests you send show up here.</p></div>`; return; }
         els.history.innerHTML = items.map((h) => `
+            <div class="rq-hist-row">
             <button type="button" class="rq-item rq-hist" data-act="history" data-hist="${esc(h.id)}" title="${esc(h.request.url)}">
                 <span class="rq-m ${METHOD_CLASS(h.request.method)}">${esc(h.request.method)}</span>
                 <span class="rq-item-name">${esc(h.request.url.replace(/^https?:\/\//, "") || h.request.name)}</span>
                 <span class="rq-hist-meta"><span class="rq-code ${statusClass(h.status_code)}" title="${esc(h.error || "")}">${h.status_code > 0 ? h.status_code : "ERR"}</span><span>${esc(timeAgo(h.at))}</span></span>
-            </button>`).join("") + (items.length ? "" : `<p class="rq-col-empty">Nothing matches “${esc(q)}”.</p>`) +
+            </button>
+            <button type="button" class="rq-icon rq-icon-danger rq-hist-del" data-act="delete-history" data-hist="${esc(h.id)}" title="Remove from history" aria-label="Remove from history"><svg class="icon icon-sm"><use href="#i-trash"/></svg></button>
+            </div>`).join("") + (items.length ? "" : `<p class="rq-col-empty">Nothing matches “${esc(q)}”.</p>`) +
             `<button type="button" class="rq-clear-history" data-act="clear-history"><svg class="icon icon-sm"><use href="#i-trash"/></svg> Clear history</button>`;
     }
 
@@ -450,6 +572,8 @@
         const col = collections.find((c) => c.id === colId);
         switch (btn.dataset.act) {
             case "new-col": return newCollection();
+            case "settings": return openCollectionSettings(col);
+            case "to-flow": return convertToFlow(col);
             case "toggle":
                 collapsed.has(colId) ? collapsed.delete(colId) : collapsed.add(colId);
                 localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...collapsed]));
@@ -460,9 +584,12 @@
                 if (await confirmDiscard()) loadIntoEditor(req, col.id, req.id);
                 return;
             }
-            case "add":
+            case "add": {
                 if (!(await confirmDiscard())) return;
-                return createInCollection(col, { ...blank() });
+                const fresh = { ...blank() };
+                if (col.auth && col.auth.type) fresh.auth = { type: "inherit" };
+                return createInCollection(col, fresh);
+            }
             case "rename": {
                 const name = await askText("Rename collection", "Collection name", col.name, "Rename");
                 if (!name) return;
@@ -493,9 +620,133 @@
             catch (err) { toast(err.message, "error"); }
             return;
         }
+        if (btn.dataset.act === "delete-history") {
+            try { await api("DELETE", `/api/requests/history/${encodeURIComponent(btn.dataset.hist)}`); history = history.filter((x) => x.id !== btn.dataset.hist); renderHistory(); }
+            catch (err) { toast(err.message, "error"); }
+            return;
+        }
         const h = history.find((x) => x.id === btn.dataset.hist);
-        if (h && (await confirmDiscard())) loadIntoEditor({ ...blank(), ...h.request }, null, null, false);
+        if (h && (await confirmDiscard())) loadIntoEditor({ ...blank(), ...h.request });
     });
+
+    async function openCollectionSettings(col, startTab = "auth") {
+        const auth = col.auth || {};
+        const promise = openDialog({
+            title: `${col.name} — Collection settings`,
+            okLabel: "Save settings",
+            wide: true,
+            html: `
+                <div class="rq-tabs rq-dlg-tabs" role="tablist">
+                    <button type="button" class="rq-tab${startTab === "auth" ? " active" : ""}" data-ctab="auth">Authorization</button>
+                    <button type="button" class="rq-tab${startTab === "vars" ? " active" : ""}" data-ctab="vars">Variables</button>
+                    <button type="button" class="rq-tab${startTab === "headers" ? " active" : ""}" data-ctab="headers">Common headers</button>
+                    <button type="button" class="rq-tab${startTab === "general" ? " active" : ""}" data-ctab="general">General &amp; Export</button>
+                </div>
+                <div class="rq-cpane${startTab !== "auth" ? " hidden" : ""}" data-cpane="auth">
+                    <div class="rq-auth" id="rq-col-auth">
+                        <div class="rq-auth-left">
+                            <label class="rq-auth-label" for="rq-col-auth-type">Auth Type</label>
+                            <select id="rq-col-auth-type" class="form-input rq-auth-input">
+                                <option value="">No auth</option><option value="bearer">Bearer token</option>
+                                <option value="basic">Basic</option><option value="apikey">API key</option><option value="digest">Digest</option>
+                            </select>
+                            <p class="rq-hint rq-auth-note">Requests set to <b>Inherit auth from collection</b> will use this authorization automatically.</p>
+                        </div>
+                        <div class="rq-auth-right">
+                            <p class="rq-empty rq-auth-none" id="rq-col-auth-none">No collection-level authorization configured.</p>
+                            <div class="rq-auth-field" data-kinds="bearer"><label class="rq-auth-label">Token</label><input class="form-input rq-auth-input" data-auth="token" placeholder="{{token}} or \${ENV:API_TOKEN}" autocomplete="off" spellcheck="false"></div>
+                            <div class="rq-auth-field" data-kinds="basic digest"><label class="rq-auth-label">Username</label><input class="form-input rq-auth-input" data-auth="username" autocomplete="off" spellcheck="false"></div>
+                            <div class="rq-auth-field" data-kinds="basic digest"><label class="rq-auth-label">Password</label><input class="form-input rq-auth-input" data-auth="password" placeholder="{{password}} or \${ENV:API_PASSWORD}" autocomplete="off" spellcheck="false"></div>
+                            <div class="rq-auth-field" data-kinds="apikey"><label class="rq-auth-label">Name</label><input class="form-input rq-auth-input" data-auth="key" placeholder="X-API-Key" autocomplete="off" spellcheck="false"></div>
+                            <div class="rq-auth-field" data-kinds="apikey"><label class="rq-auth-label">Value</label><input class="form-input rq-auth-input" data-auth="value" placeholder="{{apiKey}} or \${ENV:API_KEY}" autocomplete="off" spellcheck="false"></div>
+                            <div class="rq-auth-field" data-kinds="apikey"><label class="rq-auth-label">Send in</label>
+                                <select class="form-input rq-auth-input" data-auth="in"><option value="header">Header</option><option value="query">Query parameter</option><option value="cookie">Cookie</option></select></div>
+                        </div>
+                    </div>
+                </div>
+                <div class="rq-cpane${startTab !== "vars" ? " hidden" : ""}" data-cpane="vars">
+                    <div id="rq-col-vars" class="rq-kv"></div>
+                    <p class="rq-hint">Use <code>&#123;&#123;name&#125;&#125;</code> anywhere in this collection's URLs, headers, auth, or body.</p>
+                </div>
+                <div class="rq-cpane${startTab !== "headers" ? " hidden" : ""}" data-cpane="headers">
+                    <div id="rq-col-headers" class="rq-kv"></div>
+                    <p class="rq-hint">Sent with every request in this collection. Request-level headers with the same name override these.</p>
+                </div>
+                <div class="rq-cpane${startTab !== "general" ? " hidden" : ""}" data-cpane="general">
+                    <label class="form-label" for="rq-col-name">Collection name</label>
+                    <input type="text" class="form-input" id="rq-col-name" maxlength="120" value="${esc(col.name)}">
+                    <label class="form-label" for="rq-col-desc" style="margin-top:0.75rem">Description</label>
+                    <textarea id="rq-col-desc" class="form-input" rows="3" maxlength="1000" placeholder="Optional notes about this API collection">${esc(col.description || "")}</textarea>
+                    <div class="rq-col-export-row">
+                        <a class="btn btn-subtle btn-sm" href="/api/collections/${encodeURIComponent(col.id)}/export?download=1" download><svg class="icon icon-sm"><use href="#i-download"/></svg> Export Postman v2.1 JSON</a>
+                        <button type="button" class="btn btn-subtle btn-sm" id="rq-col-to-flow"><svg class="icon icon-sm"><use href="#i-flow"/></svg> Turn into a flow</button>
+                    </div>
+                </div>`,
+            read: (body) => {
+                const name = body.querySelector("#rq-col-name").value.trim();
+                if (!name) { body.querySelector("#rq-col-name").focus(); return undefined; }
+                const cAuthBox = body.querySelector("#rq-col-auth");
+                const type = cAuthBox.querySelector("#rq-col-auth-type").value;
+                let nextAuth = null;
+                if (type) {
+                    nextAuth = { type };
+                    cAuthBox.querySelectorAll(".rq-auth-field").forEach((f) => {
+                        if (!f.dataset.kinds.split(" ").includes(type)) return;
+                        const el = f.querySelector("[data-auth]");
+                        nextAuth[el.dataset.auth] = el.value;
+                    });
+                }
+                const cleanRows = (list) => (list || []).filter((r) => r.key.trim() || r.value.trim())
+                    .map((r) => ({ key: r.key, value: r.value, enabled: r.enabled !== false }));
+                return {
+                    name,
+                    description: body.querySelector("#rq-col-desc").value.trim(),
+                    auth: nextAuth,
+                    variables: cleanRows(colVarsEditor.get()),
+                    headers: cleanRows(colHdrsEditor.get()),
+                };
+            },
+        });
+        const body = dlg.body;
+        body.querySelectorAll("[data-ctab]").forEach((t) => t.addEventListener("click", () => {
+            body.querySelectorAll("[data-ctab]").forEach((x) => x.classList.toggle("active", x === t));
+            body.querySelectorAll("[data-cpane]").forEach((p) => p.classList.toggle("hidden", p.dataset.cpane !== t.dataset.ctab));
+        }));
+        const cAuthBox = body.querySelector("#rq-col-auth");
+        const paintColAuth = () => {
+            const t = cAuthBox.querySelector("#rq-col-auth-type").value;
+            cAuthBox.querySelector("#rq-col-auth-none").classList.toggle("hidden", !!t);
+            cAuthBox.querySelectorAll(".rq-auth-field").forEach((f) => f.classList.toggle("hidden", !(t && f.dataset.kinds.split(" ").includes(t))));
+        };
+        cAuthBox.querySelector("#rq-col-auth-type").value = auth.type || "";
+        cAuthBox.querySelectorAll("[data-auth]").forEach((el) => {
+            el.value = auth[el.dataset.auth] == null ? (el.dataset.auth === "in" ? "header" : "") : auth[el.dataset.auth];
+        });
+        paintColAuth();
+        cAuthBox.querySelector("#rq-col-auth-type").addEventListener("change", paintColAuth);
+
+        const colVarsEditor = kvEditor(body.querySelector("#rq-col-vars"), { keyPh: "Variable name (e.g. baseUrl)", valPh: "Value", onChange: () => {} });
+        colVarsEditor.set(clone(col.variables || []));
+        const colHdrsEditor = kvEditor(body.querySelector("#rq-col-headers"), { keyPh: "Header", valPh: "Value", onChange: () => {} });
+        colHdrsEditor.set(clone(col.headers || []));
+
+        body.querySelector("#rq-col-to-flow").addEventListener("click", () => {
+            dlg.done && dlg.done(null);
+            convertToFlow(col);
+        });
+
+        const updated = await promise;
+        if (!updated) return;
+        try {
+            const saved = await api("PATCH", `/api/collections/${col.id}`, updated);
+            Object.assign(col, saved);
+            if (!saved.auth) delete col.auth;
+            sortCollections();
+            renderAll();
+            if (cur.colId === col.id) { changed(); paintAuth(); }
+            toast("Collection settings saved");
+        } catch (err) { toast(err.message, "error"); }
+    }
 
     function sortCollections() { collections.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase())); }
     function renderAll() {
@@ -605,16 +856,128 @@
     });
     $("rq-new-request").addEventListener("click", async () => { if (await confirmDiscard()) { loadIntoEditor(blank()); els.url.focus(); } });
     $("rq-new-collection").addEventListener("click", newCollection);
+    $("rq-import").addEventListener("click", importRequests);
+    // ── Import (Postman, OpenAPI, cURL) ───────────────────────────
+    function askImport(text) {
+        const promise = openDialog({
+            title: "Import", okLabel: "Import", wide: true,
+            html: `<label class="form-label" for="rq-dlg-import">Paste a Postman collection (v2.x), an OpenAPI / Swagger spec (JSON or YAML) or a cURL command</label>
+                <textarea id="rq-dlg-import" class="form-input rq-import-text" rows="12" spellcheck="false" placeholder="curl https://api.example.com/items -H 'Accept: application/json'"></textarea>
+                <label class="rq-import-file"><svg class="icon icon-sm"><use href="#i-file"/></svg> Choose a file
+                    <input type="file" id="rq-dlg-import-file" accept=".json,.yaml,.yml,.txt,.sh" hidden></label>`,
+            read: (body) => {
+                const v = body.querySelector("#rq-dlg-import").value.trim();
+                if (!v) { body.querySelector("#rq-dlg-import").focus(); return undefined; }
+                return v;
+            },
+        });
+        const box = dlg.body.querySelector("#rq-dlg-import");
+        box.value = text || "";
+        box.focus();
+        dlg.body.querySelector("#rq-dlg-import-file").addEventListener("change", async (e) => {
+            const file = e.target.files[0];
+            if (file) box.value = await file.text();
+        });
+        return promise;
+    }
+    function showNotes(title, intro, items) {
+        const list = items.length ? `<ul class="rq-notes">${items.map((i) => `<li>${esc(i)}</li>`).join("")}</ul>` : "";
+        return openDialog({ title, okLabel: "OK", html: `<p>${intro}</p>${list}` });
+    }
+    async function importRequests() {
+        let text = "";
+        for (;;) {
+            text = await askImport(text);
+            if (text === null) return;
+            let out;
+            try { out = await api("POST", "/api/requests/import", { text }); }
+            catch (err) { toast(err.message, "error"); continue; } // keep what was pasted so it can be fixed
+            const notes = [...out.warnings];
+            if (out.variables.length) notes.push(`Set these in the Environment: ${out.variables.join(", ")}`);
+            if (out.kind === "curl") {
+                if (await confirmDiscard()) { loadIntoEditor({ ...blank(), ...out.request }); toast("Imported the cURL command"); }
+            } else {
+                collections.push(out.collection);
+                sortCollections();
+                collapsed.delete(out.collection.id);
+                renderAll();
+                const n = out.collection.requests.length;
+                toast(`Imported “${out.collection.name}” (${n} request${n === 1 ? "" : "s"})`);
+            }
+            if (notes.length) await showNotes("Imported", out.kind === "curl" ? "The request is in the editor." : "Check these before you send:", notes);
+            return;
+        }
+    }
+    // ── Collection -> flow ────────────────────────────────────────
+    async function flowFolders() {
+        try {
+            const flows = await (await fetch("/api/flows")).json();
+            const set = new Set();
+            flows.forEach((f) => { const parts = (f.folder || "").split("/").filter(Boolean); parts.forEach((_, i) => set.add(parts.slice(0, i + 1).join("/"))); });
+            return [...set].sort();
+        } catch (_) { return []; }
+    }
+    async function convertToFlow(col) {
+        if (!col.requests.length) { toast("This collection has no requests yet", "error"); return; }
+        const folders = await flowFolders();
+        const picked = await openDialog({
+            title: "Turn into a flow", okLabel: "Create flow",
+            html: `<p>Each request in <b>${esc(col.name)}</b> becomes a step, in the order shown. The collection stays as it is.</p>
+                <label class="form-label" for="rq-dlg-flow-name">Flow name</label>
+                <input type="text" class="form-input" id="rq-dlg-flow-name" maxlength="80" value="${esc(col.name)}">
+                <label class="form-label" for="rq-dlg-flow-folder" style="margin-top:0.7rem">Folder</label>
+                <select class="form-input" id="rq-dlg-flow-folder"><option value="">Top level</option>${folders.map((f) => `<option value="${esc(f)}">${esc(f)}</option>`).join("")}</select>`,
+            read: (body) => {
+                const name = body.querySelector("#rq-dlg-flow-name").value.trim();
+                if (!name) { body.querySelector("#rq-dlg-flow-name").focus(); return undefined; }
+                return { name, folder: body.querySelector("#rq-dlg-flow-folder").value };
+            },
+        });
+        if (!picked) return;
+        try {
+            const out = await api("POST", `/api/collections/${col.id}/flow`, picked);
+            const go = await openDialog({
+                title: "Flow created", okLabel: "Open flow",
+                html: `<p><b>${esc(out.path)}</b> has ${out.steps} step${out.steps === 1 ? "" : "s"}.</p>` +
+                    (out.warnings.length ? `<ul class="rq-notes">${out.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""),
+            });
+            if (go) window.location.href = "/flow/" + out.path.split("/").map(encodeURIComponent).join("/");
+        } catch (err) { toast(err.message, "error"); }
+    }
 
     // ── cURL ──────────────────────────────────────────────────────
     const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
     function buildCurl() {
         const d = normalize(cur.data);
+        const { col } = findSaved(cur.colId, cur.reqId);
         const parts = [`curl -X ${d.method} ${sq(d.url)}`];
         const isForm = d.body_mode === "form" || d.body_mode === "urlencoded";
-        d.headers.filter((h) => h.enabled && h.key.trim() && !(isForm && h.key.trim().toLowerCase() === "content-type"))
-            .forEach((h) => parts.push(`-H ${sq(`${h.key.trim()}: ${h.value}`)}`));
-        if (d.body_mode === "json" && d.body.trim()) parts.push(`--data-raw ${sq(d.body)}`);
+        const mergedHeaders = [];
+        const seenHdr = new Set();
+        [...((col && col.headers) || []), ...d.headers].forEach((h) => {
+            if (!h.enabled || !h.key.trim()) return;
+            const low = h.key.trim().toLowerCase();
+            if (isForm && low === "content-type") return;
+            if (seenHdr.has(low)) {
+                const idx = mergedHeaders.findIndex((x) => x.key.trim().toLowerCase() === low);
+                if (idx >= 0) mergedHeaders[idx] = h;
+            } else {
+                seenHdr.add(low);
+                mergedHeaders.push(h);
+            }
+        });
+        mergedHeaders.forEach((h) => parts.push(`-H ${sq(`${h.key.trim()}: ${h.value}`)}`));
+        let a = d.auth;
+        if (a && a.type === "inherit") a = col ? col.auth : null;
+        if (a && a.type === "bearer") parts.push(`-H ${sq(`Authorization: Bearer ${a.token}`)}`);
+        if (a && (a.type === "basic" || a.type === "digest")) parts.push(`${a.type === "digest" ? "--digest " : ""}-u ${sq(`${a.username}:${a.password}`)}`);
+        if (a && a.type === "apikey" && a.in === "header") parts.push(`-H ${sq(`${a.key}: ${a.value}`)}`);
+        if (a && a.type === "apikey" && a.in === "cookie") parts.push(`-b ${sq(`${a.key}=${a.value}`)}`);
+        if (a && a.type === "apikey" && a.in === "query") parts[0] = `curl -X ${d.method} ${sq(d.url + (d.url.includes("?") ? "&" : "?") + `${encodeURIComponent(a.key)}=${encodeURIComponent(a.value)}`)}`;
+        if ((d.body_mode === "json" || d.body_mode === "raw") && d.body.trim()) parts.push(`--data-raw ${sq(d.body)}`);
+        if (d.settings && d.settings.verify_ssl === false) parts.push("-k");
+        if (d.settings && d.settings.follow_redirects === false) { /* curl does not follow redirects by default */ }
+        else if (d.settings && d.settings.follow_redirects) parts.push("-L");
         d.fields.filter((f) => f.enabled && f.key.trim()).forEach((f) => {
             if (d.body_mode === "form") parts.push(`-F ${sq(`${f.key.trim()}=${f.type === "file" ? "@" + (f.value.trim() || f.file_name || "") : f.value}`)}`);
             if (d.body_mode === "urlencoded") parts.push(`--data-urlencode ${sq(`${f.key.trim()}=${f.value}`)}`);
@@ -635,6 +998,7 @@
     // ── Send and show the response ────────────────────────────────
     function sendOptions() {
         const spec = normalize(cur.data);
+        if (cur.colId) spec.collection_id = cur.colId;
         const form = new FormData();
         let n = 0;
         if (spec.body_mode === "form") {
@@ -656,6 +1020,7 @@
         if (sending) return;
         if (!cur.data.url.trim()) { toast("Enter a URL to send", "error"); els.url.focus(); return; }
         sending = true;
+        if (!cur.colId) cur.snapshot = snapshotOf(cur.data); // a sent request is kept in history, so nothing is lost
         els.send.disabled = true;
         els.send.classList.add("is-busy");
         els.sendLabel.textContent = "Sending…";
@@ -695,6 +1060,50 @@
         if (bytes < 1024 * 1024) return [(bytes / 1024).toFixed(bytes < 10240 ? 1 : 0), "KB"];
         return [(bytes / 1024 / 1024).toFixed(1), "MB"];
     }
+    function renderResponseBody() {
+        if (!lastResult) return;
+        const r = lastResult;
+        const code = r.status_code || 0;
+        const q = (els.respSearch.value || "").trim();
+        els.respSearchBar.classList.toggle("hidden", !code && !r.response_body);
+        if (r.error && !code) {
+            els.response.innerHTML = `<span class="rq-error">${esc(r.error)}</span>`;
+            els.respMatches.textContent = "";
+            return;
+        }
+        const text = r.response_body || "";
+        let shown = text;
+        if (!respRawMode) {
+            try { if (/^\s*[[{]/.test(text)) shown = JSON.stringify(JSON.parse(text), null, 2); } catch (_) { /* not JSON */ }
+        }
+        if (!text) {
+            els.response.innerHTML = `<span class="rq-empty">Empty response body</span>`;
+            els.respMatches.textContent = "";
+        } else if (q) {
+            const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+            let count = 0;
+            els.response.innerHTML = esc(shown).replace(re, (m) => { count++; return `<mark class="rq-hl">${m}</mark>`; });
+            els.respMatches.textContent = count ? `${count} match${count === 1 ? "" : "es"}` : "0 matches";
+        } else {
+            els.respMatches.textContent = "";
+            els.response.innerHTML = !respRawMode && shown.length < 300000 && /^\s*[[{]/.test(shown)
+                ? highlightJson(shown) : esc(shown);
+        }
+        if (r.error) els.response.insertAdjacentHTML("afterbegin", `<span class="rq-error">${esc(r.error)}</span>\n`);
+    }
+    function parseCookies(hdrs) {
+        const out = [];
+        hdrs.forEach(([k, v]) => {
+            if (k.toLowerCase() !== "set-cookie") return;
+            const parts = String(v).split(";").map((s) => s.trim()).filter(Boolean);
+            if (!parts.length) return;
+            const eq = parts[0].indexOf("=");
+            const name = eq >= 0 ? parts[0].slice(0, eq) : parts[0];
+            const value = eq >= 0 ? parts[0].slice(eq + 1) : "";
+            out.push({ name, value, attrs: parts.slice(1).join("; ") });
+        });
+        return out;
+    }
     function showResult(r) {
         lastResult = r;
         const code = r.status_code || 0;
@@ -718,20 +1127,16 @@
         els.sizeUnit.textContent = code ? unit : "B";
         els.resolved.textContent = r.resolved_url && r.resolved_url !== cur.data.url ? r.resolved_url : "";
         els.resolved.title = els.resolved.textContent;
-        if (r.error && !code) {
-            els.response.innerHTML = `<span class="rq-error">${esc(r.error)}</span>`;
-        } else {
-            const text = r.response_body || "";
-            let pretty = text;
-            try { if (/^\s*[[{]/.test(text)) pretty = JSON.stringify(JSON.parse(text), null, 2); } catch (_) { /* not JSON */ }
-            els.response.innerHTML = text ? (pretty.length < 300000 && /^\s*[[{]/.test(pretty) ? highlightJson(pretty) : esc(pretty))
-                : `<span class="rq-empty">Empty response body</span>`;
-            if (r.error) els.response.insertAdjacentHTML("afterbegin", `<span class="rq-error">${esc(r.error)}</span>\n`);
-        }
+        renderResponseBody();
         const hdrs = Object.entries(r.response_headers || {});
         setCount("rq-count-resp-headers", hdrs.length);
         els.respHeaders.innerHTML = hdrs.length ? hdrs.map(([k, v]) => `<div class="rq-hdr"><span class="rq-hdr-key">${esc(k)}</span><span class="rq-hdr-val">${esc(v)}</span></div>`).join("")
             : `<p class="rq-empty">No headers</p>`;
+        const cookies = parseCookies(hdrs);
+        setCount("rq-count-resp-cookies", cookies.length);
+        els.respCookies.innerHTML = cookies.length
+            ? cookies.map((c) => `<div class="rq-hdr"><span class="rq-hdr-key">${esc(c.name)}</span><span class="rq-hdr-val">${esc(c.value)}${c.attrs ? ` <span class="rq-cookie-attrs">(${esc(c.attrs)})</span>` : ""}</span></div>`).join("")
+            : `<p class="rq-empty">No cookies in response</p>`;
     }
     function setLive(state, text) {
         els.live.className = `rq-live is-${state}`;
@@ -764,6 +1169,25 @@
             ? (code ? (ms > 2000 ? "> 2 s" : `${Math.round(ms)} ms`) : "No signal") : "Idle";
     }
 
+    els.respRaw.addEventListener("click", () => {
+        respRawMode = !respRawMode;
+        els.respRaw.classList.toggle("is-on", respRawMode);
+        els.respRaw.querySelector("span").textContent = respRawMode ? "Pretty" : "Raw";
+        renderResponseBody();
+    });
+    els.respSearch.addEventListener("input", renderResponseBody);
+    els.respDownload.addEventListener("click", () => {
+        if (!lastResult || !lastResult.response_body) return toast("Nothing to download yet", "error");
+        const text = lastResult.response_body;
+        const isJson = /^\s*[[{]/.test(text);
+        const blob = new Blob([text], { type: isJson ? "application/json" : "text/plain" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        const safe = (cur.data.name || "response").replace(/[^A-Za-z0-9_.-]+/g, "_");
+        a.download = `${safe}.${isJson ? "json" : "txt"}`;
+        a.click();
+        URL.revokeObjectURL(a.href);
+    });
     els.wrap.addEventListener("click", () => {
         const on = !els.response.classList.contains("is-wrapped");
         els.response.classList.toggle("is-wrapped", on);

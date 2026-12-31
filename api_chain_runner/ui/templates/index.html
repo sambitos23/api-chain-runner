@@ -120,6 +120,7 @@
                                     <h3>{{ flow.name }}</h3>
                                     <span class="card-path">{{ flow.path }}</span>
                                 </div>
+                                <button type="button" class="flow-menu-btn" data-flow-path="{{ flow.path }}" data-flow-name="{{ flow.name }}" aria-haspopup="menu" aria-expanded="false" title="More actions" aria-label="More actions for {{ flow.name }}"><svg class="icon icon-sm"><use href="#i-more"/></svg></button>
                             </div>
                             <div class="card-bottom">
                                 <div class="card-stat">
@@ -195,5 +196,6 @@
     <script src="{{ url_for('static', filename='create.js') }}"></script>
     <script src="{{ url_for('static', filename='flow-search.js') }}"></script>
     <script src="{{ url_for('static', filename='folders.js') }}"></script>
+    <script src="{{ url_for('static', filename='flow-menu.js') }}"></script>
 </body>
 </html>

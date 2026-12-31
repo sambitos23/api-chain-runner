@@ -278,8 +278,8 @@ def test_side_output_shows_printed_keys_and_messages_but_not_evaluation_keys():
     assert 'className: "eval-val eval-value"' not in FLOW_JS
 
     assert ".step-row {\n    display: flex;\n    align-items: center;" in css
-    assert "width: 280px;" in css
-    assert ".step-box { flex: 0 0 280px; width: 280px;" in css
+    assert "width: 238px;" in css
+    assert ".step-box { flex: 0 0 238px; width: 238px;" in css
     assert "--step-card-height" not in css
     assert ".side-connector {\n    position: absolute;\n    left: 100%;\n    top: 0;" in css
     assert "height: 170px;" in css
@@ -294,9 +294,9 @@ def test_flow_uses_bounded_centerline_and_preserves_step_geometry():
 
     assert ".flow-canvas { display: flex; flex-direction: column; align-items: center; gap: 0; padding: 1.5rem 1rem; }" in css
     assert ".step-node { display: flex; flex-direction: column; align-items: center; position: relative; }" in css
-    assert ".step-row {\n    display: flex;\n    align-items: center;\n    gap: 0;\n    position: relative;\n    width: 280px;\n}" in css
-    assert ".step-box { flex: 0 0 280px; width: 280px;" in css
-    assert ".step-arrow { display: flex; align-items: center; justify-content: center; min-height: 50px; width: 280px; }" in css
+    assert ".step-row {\n    display: flex;\n    align-items: center;\n    gap: 0;\n    position: relative;\n    width: 238px;\n}" in css
+    assert ".step-box { flex: 0 0 238px; width: 238px;" in css
+    assert ".step-arrow { display: flex; align-items: center; justify-content: center; min-height: 50px; width: 238px; }" in css
     assert ".step-arrow svg { width: 20px; height: 50px; }" in css
     assert "step-primary" not in FLOW_JS
     assert "step-primary" not in css
@@ -309,14 +309,14 @@ def test_step_indices_and_arrows_remain_outside_row_and_follow_card():
     assert "node.appendChild(idx);" in FLOW_JS
     assert "canvas.appendChild(arrow);" in FLOW_JS
     assert "primary.appendChild" not in FLOW_JS
-    assert ".step-node > .step-index { width: 280px; text-align: center; }" in STYLE_CSS
+    assert ".step-node > .step-index { width: 238px; text-align: center; }" in STYLE_CSS
 
 
 def test_only_step_box_opens_drawer_and_has_pointer_cursor():
     """Side output, labels, rows, and arrows must not be click targets."""
     assert 'box.addEventListener("click", (e) => { e.stopPropagation(); showDetail(step, i); });' in FLOW_JS
     assert 'wrap.addEventListener("click", (e) => e.stopPropagation());' in FLOW_JS
-    assert ".step-box { flex: 0 0 280px; width: 280px;" in STYLE_CSS
+    assert ".step-box { flex: 0 0 238px; width: 238px;" in STYLE_CSS
     assert "cursor: pointer;" in STYLE_CSS
     assert ".step-node, .step-row, .step-index, .step-arrow, .side-connector, .side-content, .eval-side-connector, .eval-side-content { cursor: default; }" in STYLE_CSS
 
@@ -342,7 +342,7 @@ def test_generated_side_cards_preserve_original_attachment_contract(case):
     assert all(height >= 0 for height in card_heights)
     assert 320 <= viewport <= 1000
     assert ".flow-canvas { display: flex; flex-direction: column; align-items: center;" in STYLE_CSS
-    assert ".step-row {\n    display: flex;\n    align-items: center;\n    gap: 0;\n    position: relative;\n    width: 280px;\n}" in STYLE_CSS
+    assert ".step-row {\n    display: flex;\n    align-items: center;\n    gap: 0;\n    position: relative;\n    width: 238px;\n}" in STYLE_CSS
     assert ".side-connector {\n    position: absolute;\n    left: 100%;\n    top: 0;" in STYLE_CSS
     assert "height: 195px;" in STYLE_CSS
     assert "max-height: 195px;" in STYLE_CSS
