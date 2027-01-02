@@ -759,7 +759,7 @@ Playwright is installed with `api-chain-runner`. Chromium is downloaded the firs
     ref_id: { from: "text", selector: ".ref-id" }
 ```
 
-- **Supported `actions`:** `goto`, `click`, `dblclick`, `fill`, `select`, `check`, `uncheck`, `press`, `wait_for` (`selector`, `url_contains`, or `ms`), `screenshot`, and the assertions below.
+- **Supported `actions`:** `goto`, `click`, `dblclick`, `fill`, `select`, `check`, `uncheck`, `press`, `ask`, `wait_for` (`selector`, `url_contains`, or `ms`), `screenshot`, and the assertions below.
 - **Supported `extract` (`from`):** `text`, `value`, `attr` (plus `attr:` name), `url`, and `title`. Extracted values are stored under `${<step_name>.<key>}` for downstream API steps.
 - **Record clicks & fills automatically:**
   - **Web UI:** Click **Record Browser** on the Dashboard, or inside a flow click **+** and choose **Record Browser** under Step type. Enter the starting URL, perform your clicks/fills in the Chromium recorder window, and close the window to save the `type: browser` step directly into your flow.
@@ -770,6 +770,16 @@ Playwright is installed with `api-chain-runner`. Chromium is downloaded the firs
       --storage-state .auth/dashboard.json \
       -o flow/others/my_browser_flow.yaml
     ```
+
+**OTPs and other values only you know:** use `ask`. The browser stays open at that point, you are asked in a web UI popup (or in the terminal), and what you enter is typed into the page. It works with a hidden browser too, and the value is not saved or logged.
+
+```yaml
+- click: "button#send-otp"
+- ask: { selector: "#otp", label: "OTP" }   # add secret: true to hide what you type
+- click: "button#verify"
+```
+
+For one box per digit, give the first box as the `selector`. The recorder doesn't create `ask`: in the step drawer, change the recorded OTP row to **Ask me for a value**.
 
 **Manual fallback values:** if later steps use a value from `extract`, add `inputs` with the same key to the browser step. With `fallback_to_manual: true`, you are asked for it when the automation fails.
 

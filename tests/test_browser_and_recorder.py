@@ -365,7 +365,7 @@ def test_browser_fallback_inputs_feed_later_steps(tmp_path, monkeypatch):
         {"name": "page", "type": "browser", "url": "https://a.test", "fallback_to_manual": True,
          "inputs": [{"key": "heading"}]},
     ]}))
-    monkeypatch.setattr("api_chain_runner.browser.execute_browser_step", lambda *a: types.SimpleNamespace(
+    monkeypatch.setattr("api_chain_runner.browser.execute_browser_step", lambda *a, **kw: types.SimpleNamespace(
         success=False, status_code=-1, response_body="", duration_ms=1.0, error="boom"))
     monkeypatch.setattr("builtins.input", lambda *a: "typed")
     runner = ChainRunner(str(flow))
@@ -492,3 +492,36 @@ def test_click_position_is_validated_recorded_and_used():
     _run_action(page, action, 5)
     _run_action(page, {"click": "#a"}, 5)
     assert seen == [{"timeout": 5, "position": {"x": 10, "y": 10}}, {"timeout": 5}]
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_ask_action_types_what_the_user_enters(monkeypatch, fail):
+    typed = []
+
+    class Field:
+        first = property(lambda self: self)
+        def wait_for(self, **_): typed.append("waited")
+        def fill(self, value, **_): typed.append(value)
+        def press_sequentially(self, value, **_):
+            typed.append(value)
+            if fail:
+                raise RuntimeError(f"could not type {value}")
+
+    page = types.SimpleNamespace(goto=lambda *a, **k: None, locator=lambda sel: Field(), url="http://x")
+    context = types.SimpleNamespace(new_page=lambda: page, close=lambda: None)
+    browser = types.SimpleNamespace(new_context=lambda **_: context, close=lambda: None)
+
+    class Manager:
+        def __enter__(self): return types.SimpleNamespace(chromium=types.SimpleNamespace(launch=lambda **_: browser))
+        def __exit__(self, *a): return False
+
+    monkeypatch.setattr("api_chain_runner.browser._import_playwright", lambda: Manager)
+    step = StepDefinition(name="b", url="http://x", method="BROWSER", headers={}, browser=True,
+                          browser_actions=[{"ask": {"selector": "#otp", "label": "OTP"}}])
+    store, questions = ResponseStore(), []
+    result = execute_browser_step(step, ReferenceResolver(store), store,
+                                  on_ask=lambda spec: questions.append(spec) or "482913")
+    assert questions == [{"label": "OTP", "secret": False}]
+    assert typed == ["waited", "", "482913"]
+    assert result.success is not fail
+    assert "482913" not in f"{result.error}{result.response_body}"

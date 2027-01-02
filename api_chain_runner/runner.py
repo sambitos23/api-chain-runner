@@ -1,6 +1,7 @@
 """ChainRunner — top-level orchestrator for chained API execution."""
 
 from __future__ import annotations
+import contextlib
 import json
 import os
 import re
@@ -554,7 +555,7 @@ class ChainRunner:
                     if step.delay > 0:
                         self._interruptible_sleep(step.delay)
                     try:
-                        result = execute_browser_step(step, self.executor.resolver, self.store)
+                        result = execute_browser_step(step, self.executor.resolver, self.store, on_ask=self._ask_value)
                     except ReferenceError as exc:
                         result = StepResult(
                             step_name=step.name, status_code=-1, response_body="",
@@ -710,6 +711,27 @@ class ChainRunner:
                 values[spec["key"]] = value
                 break
         return values
+
+    def _ask_value(self, spec: dict) -> str:
+        """Ask in the terminal for a value a browser step needs (e.g. an OTP)."""
+        import getpass
+        interactive = getattr(self, "interactive", True)
+        # One prompt at a time when several runs share the terminal.
+        with contextlib.nullcontext() if interactive else ChainRunner._prompt_lock:
+            if interactive:
+                self.pause_controller.stop()
+            try:
+                prompt = f"         ✏  {spec['label']}: "
+                while True:
+                    value = getpass.getpass(prompt) if spec["secret"] else input(prompt).strip()
+                    if value:
+                        return value
+                    print("            A value is required.")
+            finally:
+                if interactive:
+                    self.pause_controller = PauseController()
+                    self.pause_controller.start()
+                    self.executor.pause_controller = self.pause_controller
 
     def _handle_manual_step(self, idx: int, total: int, step: StepDefinition) -> StepResult:
         """Display instruction and wait for user to press Enter."""
