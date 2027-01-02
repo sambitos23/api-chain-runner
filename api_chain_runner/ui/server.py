@@ -596,6 +596,7 @@ def _new_run_state() -> dict:
         "manual_seq": 0,
         "manual_inputs": [],
         "manual_unresolved": [],
+        "manual_ask": False,  # the card is a running browser step asking for a value
         "current_step": 0,
         "results": [],
         "error": None,
@@ -614,6 +615,32 @@ def _register_run(run_id: str, status: str = "running") -> None:
     with _run_lock:
         _active_runs[run_id] = state
         _manual_events[run_id] = threading.Event()
+
+
+def _wait_for_value(run_id: str, runner, step_name: str, spec: dict) -> str:
+    """Show an input card for a running browser step and block until it is filled in or the run is stopped."""
+    evt = _manual_events[run_id]
+    evt.clear()
+    _manual_values.pop(run_id, None)
+    if runner.pause_controller.stop_requested:
+        raise RunStopped()
+    with _run_lock:
+        run = _active_runs[run_id]
+        run.update(
+            manual_seq=run.get("manual_seq", 0) + 1, waiting_manual=True, manual_ask=True,
+            manual_step_name=step_name, manual_print_ref={}, manual_unresolved=[],
+            manual_instruction="The browser is waiting. What you enter here is typed into the page.",
+            manual_inputs=[{"key": "value", "label": spec["label"], "secret": spec["secret"],
+                            "required": True, "default": ""}],
+        )
+    evt.wait()
+    with _run_lock:
+        _active_runs[run_id].update(waiting_manual=False, manual_ask=False, manual_instruction="",
+                                    manual_step_name="", manual_print_ref=[], manual_inputs=[])
+    value = _manual_values.pop(run_id, {}).get("value", "")
+    if runner.pause_controller.stop_requested:
+        raise RunStopped()
+    return value
 
 
 def _run_chain_thread_inner(
@@ -783,7 +810,11 @@ def _run_chain_thread_inner(
                         with _run_lock:
                             _active_runs[run_id]["browser_progress"] = {"seq": seq, "step_name": name, "items": items}
 
-                    result = execute_browser_step(step, runner.executor.resolver, runner.store, on_progress=show_progress)
+                    def ask_user(spec, name=step.name):
+                        return _wait_for_value(run_id, runner, name, spec)
+
+                    result = execute_browser_step(step, runner.executor.resolver, runner.store,
+                                                  on_progress=show_progress, on_ask=ask_user)
                     if not result.success and step.fallback_to_manual:
                         manual_evt = _manual_events.get(run_id)
                         if manual_evt:

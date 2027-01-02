@@ -6,7 +6,7 @@
 
     const TYPES = [
         ["click", "Click"], ["dblclick", "Double click"], ["fill", "Type text"], ["select", "Choose option"],
-        ["press", "Press key"], ["check", "Tick checkbox"], ["uncheck", "Untick checkbox"], ["goto", "Open URL"],
+        ["press", "Press key"], ["ask", "Ask me for a value"], ["check", "Tick checkbox"], ["uncheck", "Untick checkbox"], ["goto", "Open URL"],
         ["wait_for", "Wait for"], ["screenshot", "Screenshot"], ["expect_visible", "Assert visible"],
         ["expect_text", "Assert text"], ["expect_value", "Assert field value"], ["expect_checked", "Assert ticked"],
     ];
@@ -28,6 +28,10 @@
         const out = { target: text || obj.selector || "" };
         if (CLICKS[type] && obj.position) out.position = `${obj.position.x}, ${obj.position.y}`;
         if (NEEDS_VALUE[type]) out.value = String(obj.value ?? "");
+        if (type === "ask") {
+            out.value = String(obj.label ?? "");
+            out.mode = obj.secret ? "hidden" : "shown";
+        }
         if (type === "press") out.value = String(obj.key ?? "Enter");
         if (type === "expect_text") {
             out.mode = obj.equals !== undefined ? "equals" : "contains";
@@ -51,6 +55,10 @@
             return { ...keep, [mode]: mode === "ms" ? Number(target) : target };
         }
         if (NEEDS_VALUE[type]) return { ...keep, selector: target, value };
+        if (type === "ask") {
+            delete keep.label; delete keep.secret;
+            return { ...keep, selector: target, ...(value ? { label: value } : {}), ...(mode === "hidden" ? { secret: true } : {}) };
+        }
         if (type === "press") return { ...keep, selector: target, key: value };
         if (type === "expect_text") {
             delete keep.contains; delete keep.equals;
@@ -77,6 +85,7 @@
         }
         let html = input("ba-target", f.target || "", "Selector", "Selector");
         if (type === "expect_text") html += select("ba-mode", [["contains", "contains"], ["equals", "is exactly"]], f.mode || "contains", "Match") + input("ba-value", f.value || "", "Expected text", "Expected text");
+        else if (type === "ask") html += input("ba-value", f.value || "", "What to ask, e.g. OTP", "Question") + select("ba-mode", [["shown", "show what I type"], ["hidden", "hide what I type"]], f.mode || "shown", "Visibility");
         else if (NEEDS_VALUE[type]) html += input("ba-value", f.value || "", NEEDS_VALUE[type], NEEDS_VALUE[type]);
         else if (CLICKS[type]) html += input("ba-position", f.position || "", "Click at x, y (optional, default: centre)", "Click position");
         else if (type === "press") html += input("ba-value", f.value || "Enter", "Key, e.g. Enter", "Key");

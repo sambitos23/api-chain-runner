@@ -13,6 +13,7 @@ import time
 from typing import Any
 
 from api_chain_runner.models import StepDefinition, StepResult
+from api_chain_runner.pause import RunStopped
 
 
 class BrowserDependencyError(RuntimeError):
@@ -61,7 +62,7 @@ _VERBS = {
     "goto": "Open", "click": "Click", "dblclick": "Double click", "fill": "Type into", "select": "Choose in",
     "press": "Press key in", "check": "Tick", "uncheck": "Untick", "wait_for": "Wait for", "screenshot": "Screenshot",
     "expect_visible": "Assert visible", "expect_checked": "Assert ticked", "expect_text": "Assert text of",
-    "expect_value": "Assert value of",
+    "expect_value": "Assert value of", "ask": "Ask you, then type into",
 }
 
 
@@ -143,6 +144,22 @@ def _run_action(page: Any, action: dict, default_timeout_ms: int) -> None:
         page.screenshot(path=path, full_page=True)
 
 
+def _ask(page: Any, spec: dict, default_timeout_ms: int, on_ask: Any) -> str:
+    """Wait for the field, get its value from the person running the flow, and type it."""
+    if on_ask is None:
+        raise ValueError("This run has no way to ask you for a value.")
+    field = page.locator(spec["selector"]).first
+    field.wait_for(state="visible", timeout=default_timeout_ms)  # ask only once the screen is there
+    value = on_ask({"label": str(spec.get("label") or "Value"), "secret": bool(spec.get("secret", False))})
+    try:
+        field.fill("", timeout=default_timeout_ms)
+        # Key by key, so OTP widgets with one box per digit move along by themselves.
+        field.press_sequentially(value, delay=50, timeout=default_timeout_ms)
+    except Exception as exc:
+        raise RuntimeError(str(exc).replace(value, "***") if value else str(exc)) from None
+    return value
+
+
 def _extract_values(page: Any, extract_spec: dict[str, dict] | None, default_timeout_ms: int) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if not extract_spec:
@@ -172,10 +189,17 @@ def _launch_chromium(p: Any, headless: bool):
         return p.chromium.launch(headless=headless)
 
 
-def execute_browser_step(step: StepDefinition, resolver: Any, store: Any, on_progress: Any = None) -> StepResult:
-    """Execute a ``browser`` step using Playwright Chromium."""
+def execute_browser_step(
+    step: StepDefinition, resolver: Any, store: Any, on_progress: Any = None, on_ask: Any = None
+) -> StepResult:
+    """Execute a ``browser`` step using Playwright Chromium.
+
+    ``on_ask({"label", "secret"})`` returns the value for an ``ask`` action; the browser stays
+    open while it waits. Such values are not stored or logged.
+    """
     start = time.monotonic()
     resolved_actions: list[dict] = []
+    asked: list[str] = []
     # One line per thing the step does, so a failure can be pinned to one of them.
     labels = [f"Open {step.url}"] if step.url else []
     labels += [describe_action(a) for a in step.browser_actions or []]
@@ -222,7 +246,10 @@ def execute_browser_step(step: StepDefinition, resolver: Any, store: Any, on_pro
                     page.goto(resolved_url, wait_until="domcontentloaded", timeout=timeout_ms)
                 for action in resolved_actions:
                     advance()
-                    _run_action(page, action, timeout_ms)
+                    if "ask" in action:
+                        asked.append(_ask(page, action["ask"], timeout_ms, on_ask))
+                    else:
+                        _run_action(page, action, timeout_ms)
                 if step.browser_extract:
                     advance()
                 extracted = _extract_values(page, step.browser_extract, timeout_ms)
@@ -248,11 +275,13 @@ def execute_browser_step(step: StepDefinition, resolver: Any, store: Any, on_pro
             duration_ms=duration_ms,
             success=True,
         )
+    except RunStopped:
+        raise
     except Exception as exc:
         duration_ms = (time.monotonic() - start) * 1000
         error = str(exc)
-        for action in resolved_actions:  # Playwright's call log quotes what it typed
-            typed = str((action.get("fill") or {}).get("value") or "")
+        # Playwright's call log quotes what it typed
+        for typed in asked + [str((a.get("fill") or {}).get("value") or "") for a in resolved_actions]:
             if len(typed) >= 3:
                 error = error.replace(typed, "***")
         if 0 <= current < len(items):

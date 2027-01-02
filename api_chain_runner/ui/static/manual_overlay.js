@@ -213,7 +213,7 @@
 
         const header = document.createElement("div");
         header.className = "manual-header";
-        header.innerHTML = `<span class="manual-status-icon" aria-hidden="true"><span></span><span></span><span></span></span><span class="manual-title">${data.case_label ? `<span class="manual-case">${esc(data.case_label)}</span>` : ""}Manual Step - ${esc(data.manual_step_name)}</span>`;
+        header.innerHTML = `<span class="manual-status-icon" aria-hidden="true"><span></span><span></span><span></span></span><span class="manual-title">${data.case_label ? `<span class="manual-case">${esc(data.case_label)}</span>` : ""}${data.manual_ask ? `Input needed - ${esc(data.manual_step_name)}` : `Manual Step - ${esc(data.manual_step_name)}`}</span>`;
         card.appendChild(header);
         if (data.more_waiting) {
             const queue = document.createElement("div");
@@ -302,7 +302,8 @@
                 const ref = document.createElement("span");
                 ref.className = "manual-input-ref";
                 ref.textContent = "${" + data.manual_step_name + "." + spec.key + "}";
-                row.append(label, input, ref);
+                row.append(label, input);
+                if (!data.manual_ask) row.append(ref); // an asked value is typed into the page, not stored
                 form.appendChild(row);
                 inputEls.push({ spec, input });
                 if (n === 0) setTimeout(() => input.focus(), 50);

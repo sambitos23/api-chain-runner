@@ -177,7 +177,7 @@ class RetryConfig:
 
 VALID_BROWSER_ACTIONS = frozenset({
     "goto", "click", "dblclick", "fill", "select", "check", "uncheck", "press", "wait_for", "screenshot",
-    "expect_visible", "expect_checked", "expect_text", "expect_value",
+    "expect_visible", "expect_checked", "expect_text", "expect_value", "ask",
 })
 VALID_BROWSER_EXTRACT_FROM = frozenset({"text", "value", "attr", "url", "title"})
 
@@ -216,7 +216,7 @@ def normalize_browser_actions(raw, step_name: str = "") -> list[dict]:
                 out.append({act_name: val})
             else:
                 raise ConfigurationError(f"{where}action '{act_name}' requires a selector or string.")
-        elif act_name in ("fill", "select", "press", "expect_text", "expect_value"):
+        elif act_name in ("fill", "select", "press", "expect_text", "expect_value", "ask"):
             if not isinstance(val, dict) or not isinstance(val.get("selector"), str) or not val["selector"].strip():
                 raise ConfigurationError(f"{where}action '{act_name}' requires a mapping with 'selector'.")
             if act_name == "expect_text" and ("contains" in val) == ("equals" in val):
