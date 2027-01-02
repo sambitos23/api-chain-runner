@@ -179,7 +179,7 @@ chain:
                     <h2>Recording browser steps</h2>
                     <p><strong>Record Browser</strong> (on the dashboard, or under Step type when you add a step to a flow) opens a Chromium window on the computer running this server. Click and type through the page, then close the window to save a browser step.</p>
                     <p>Click a browser step to edit its settings and actions. While it runs, a panel lists each action and marks the one that failed.</p>
-                    <p>Passwords and similar values are saved as <code>${ENV:...}</code> placeholders, so add them under Environment. Popups, new tabs, downloads, uploads and iframes can't be replayed yet, and a recording that uses them is not saved.</p>
+                    <p>Passwords and similar values are saved as <code>${ENV:...}</code> placeholders, so add them under Environment. Tabs, popups, iframes, uploads and downloads are replayed. After recording an upload, set the file's full path in the step, and a recording that uses them is not saved.</p>
                 </section>
 
                 <section id="environment" class="guide-section">

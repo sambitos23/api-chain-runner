@@ -63,6 +63,8 @@ _VERBS = {
     "press": "Press key in", "check": "Tick", "uncheck": "Untick", "wait_for": "Wait for", "screenshot": "Screenshot",
     "expect_visible": "Assert visible", "expect_checked": "Assert ticked", "expect_text": "Assert text of",
     "expect_value": "Assert value of", "ask": "Ask you, then type into",
+    "open_tab": "Open new tab", "switch_tab": "Switch to tab", "close_tab": "Close tab",
+    "upload": "Upload file to", "download": "Download via",
 }
 
 
@@ -160,6 +162,77 @@ def _ask(page: Any, spec: dict, default_timeout_ms: int, on_ask: Any) -> str:
     return value
 
 
+class _Tabs:
+    """The step's tabs and popups, numbered from 1 in the order they opened."""
+
+    def __init__(self, context: Any, first: Any) -> None:
+        self.context = context
+        self.pages = [first]
+        self.page = first
+        if hasattr(context, "on"):
+            context.on("page", self._add)
+
+    def _add(self, page: Any) -> None:
+        if page not in self.pages:
+            self.pages.append(page)
+
+    def run(self, act: str, val: Any, timeout_ms: int) -> None:
+        if act == "open_tab":
+            self.page = self.context.new_page()
+            self._add(self.page)
+            self.page.goto(val, wait_until="domcontentloaded", timeout=timeout_ms)
+            return
+        while len(self.pages) < val:  # a popup can take a moment to appear
+            self._add(self.context.wait_for_event("page", timeout=timeout_ms))
+        target = self.pages[val - 1]
+        if act == "close_tab":
+            if not target.is_closed():  # some popups close themselves
+                target.close()
+            return
+        if target.is_closed():
+            raise RuntimeError(f"Tab {val} is already closed.")
+        self.page = target
+        target.bring_to_front()
+        target.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
+
+    def current(self) -> Any:
+        """The tab to read from at the end: the current one, or the newest still open."""
+        closed = getattr(self.page, "is_closed", lambda: False)
+        if not closed():
+            return self.page
+        return next((p for p in reversed(self.pages) if not p.is_closed()), self.page)
+
+
+def _upload(page: Any, spec: dict, timeout_ms: int) -> None:
+    files = spec["file"] if isinstance(spec["file"], list) else [spec["file"]]
+    for path in files:
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"File to upload not found: {path}")
+    target = page.locator(spec["selector"]).first
+    target.wait_for(state="attached", timeout=timeout_ms)  # file inputs are often hidden
+    if target.evaluate("e => e.matches('input[type=file]') || e.tagName === 'LABEL'"):
+        target.set_input_files(files, timeout=timeout_ms)
+        return
+    with page.expect_file_chooser(timeout=timeout_ms) as chooser:  # a custom "Upload" button
+        target.click(timeout=timeout_ms)
+    chooser.value.set_files(files)
+
+
+def _download(page: Any, val: Any, timeout_ms: int) -> str:
+    """Click, wait for the file and save it. Returns where it was saved."""
+    spec = val if isinstance(val, dict) else {"selector": val}
+    with page.expect_download(timeout=timeout_ms) as info:
+        page.locator(spec["selector"]).first.click(timeout=timeout_ms)
+    # The site chooses this name, so keep only its last part.
+    name = os.path.basename(info.value.suggested_filename.replace("\\", "/")).lstrip(".") or "download"
+    path = str(spec.get("path") or "downloads/")
+    if path.endswith(("/", os.sep)) or os.path.isdir(path):
+        path = os.path.join(path, name)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    info.value.save_as(path)
+    return os.path.abspath(path)
+
+
 def _extract_values(page: Any, extract_spec: dict[str, dict] | None, default_timeout_ms: int) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if not extract_spec:
@@ -200,6 +273,7 @@ def execute_browser_step(
     start = time.monotonic()
     resolved_actions: list[dict] = []
     asked: list[str] = []
+    downloaded: dict[str, str] = {}
     # One line per thing the step does, so a failure can be pinned to one of them.
     labels = [f"Open {step.url}"] if step.url else []
     labels += [describe_action(a) for a in step.browser_actions or []]
@@ -240,18 +314,27 @@ def execute_browser_step(
                 ctx_kwargs["storage_state"] = resolved_state
             context = browser.new_context(**ctx_kwargs)
             page = context.new_page()
+            tabs = _Tabs(context, page)
             try:
                 if resolved_url:
                     advance()
                     page.goto(resolved_url, wait_until="domcontentloaded", timeout=timeout_ms)
                 for action in resolved_actions:
                     advance()
-                    if "ask" in action:
-                        asked.append(_ask(page, action["ask"], timeout_ms, on_ask))
+                    act, val = next(iter(action.items()))
+                    if act in ("open_tab", "switch_tab", "close_tab"):
+                        tabs.run(act, val, timeout_ms)
+                    elif act == "upload":
+                        _upload(tabs.page, val, timeout_ms)
+                    elif act == "download":
+                        downloaded["download_path"] = _download(tabs.page, val, timeout_ms)
+                    elif act == "ask":
+                        asked.append(_ask(tabs.page, val, timeout_ms, on_ask))
                     else:
-                        _run_action(page, action, timeout_ms)
+                        _run_action(tabs.page, action, timeout_ms)
                 if step.browser_extract:
                     advance()
+                page = tabs.current()
                 extracted = _extract_values(page, step.browser_extract, timeout_ms)
                 final_url = page.url or resolved_url
                 if resolved_state:
@@ -265,6 +348,7 @@ def execute_browser_step(
                 context.close()
                 browser.close()
 
+        extracted = {**downloaded, **extracted}
         extracted["url"] = extracted.get("url") or final_url
         store.save(step.name, extracted)
         duration_ms = (time.monotonic() - start) * 1000

@@ -325,9 +325,6 @@ def test_recording_leaves_unsuitable_files_alone(tmp_path, monkeypatch, original
 
 
 @pytest.mark.parametrize("script", [
-    'with page.expect_popup() as info:\n    page.get_by_text("x").click()',
-    'page.locator("ul").filter(has=page.get_by_text("a")).click()',
-    'page.locator("iframe").content_frame.get_by_text("Agree").click()',
     'page.keyboard.press("Enter")',
     'page.get_by_text("x").click(button="right")',
 ])
@@ -525,3 +522,72 @@ def test_ask_action_types_what_the_user_enters(monkeypatch, fail):
     assert typed == ["waited", "", "482913"]
     assert result.success is not fail
     assert "482913" not in f"{result.error}{result.response_body}"
+
+
+def test_recording_follows_tabs_popups_and_filters():
+    script = '''import re
+def run(playwright):
+    browser = playwright.chromium.launch()
+    context = browser.new_context()
+    page = context.new_page()
+    page.goto("https://a.test/")
+    page.locator("div").filter(has_text=re.compile(r"^Plans$")).click()
+    with page.expect_popup() as page1_info:
+        page.get_by_role("link", name="Docs").click()
+    page1 = page1_info.value
+    page1.get_by_role("button", name="OK").click()
+    page2 = context.new_page()
+    page2.goto("https://b.test/")
+    page2.get_by_role("textbox", name="q").fill("x")
+    page.get_by_text("Back").click()
+    page1.close()
+    page.get_by_text("Done").click()
+    page2.close()
+    page.close()
+    context.close()
+'''
+    url, actions = codegen_to_actions(script, "https://a.test/")
+    assert actions == [
+        {"click": "div >> internal:has-text=/^Plans$/"},
+        {"click": 'internal:role=link[name="Docs"i]'},
+        {"switch_tab": 2},
+        {"click": 'internal:role=button[name="OK"i]'},
+        {"open_tab": "https://b.test/"},
+        {"fill": {"selector": 'internal:role=textbox[name="q"i]', "value": "x"}},
+        {"switch_tab": 1},
+        {"click": 'internal:text="Back"i'},
+        {"close_tab": 2},
+        {"click": 'internal:text="Done"i'},
+    ]
+
+
+def test_recording_handles_iframes_uploads_and_downloads():
+    script = """
+def run(playwright):
+    page = context.new_page()
+    page.goto("https://a.test/")
+    page.locator("iframe[name=\\"pay\\"]").content_frame.get_by_text("Agree").click()
+    page.get_by_label("Proof").click()
+    page.get_by_label("Proof").set_input_files("id.pdf")
+    with page.expect_download() as download_info:
+        with page.expect_popup() as page1_info:
+            page.get_by_text("Statement").click()
+        page1 = page1_info.value
+    download = download_info.value
+    page1.close()
+    with page.expect_file_chooser() as fc_info:
+        page.get_by_text("Attach").click()
+    file_chooser = fc_info.value
+    file_chooser.set_files(["a.png", "b.png"])
+    page.get_by_text("Done").click()
+    page.locator("#cv").fill("C:\\\\fakepath\\\\cv.pdf")
+"""
+    _, actions = codegen_to_actions(script, "https://a.test/")
+    assert actions == [
+        {"click": 'iframe[name="pay"] >> internal:control=enter-frame >> internal:text="Agree"i'},
+        {"upload": {"selector": 'internal:label="Proof"i', "file": "id.pdf"}},
+        {"download": 'internal:text="Statement"i'},
+        {"upload": {"selector": 'internal:text="Attach"i', "file": ["a.png", "b.png"]}},
+        {"click": 'internal:text="Done"i'},
+        {"upload": {"selector": "#cv", "file": "cv.pdf"}},
+    ]

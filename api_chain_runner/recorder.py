@@ -28,6 +28,46 @@ def _str_arg(node: ast.AST) -> str | None:
     return None
 
 
+_PAGE_VAR = re.compile(r"page\d*")
+
+
+def _regex(node: ast.AST | None) -> str | None:
+    """``re.compile(r"^Save$")`` in Playwright's selector syntax, ``/^Save$/``."""
+    if not (isinstance(node, ast.Call) and _chain_names(node.func) == ["re", "compile"] and node.args):
+        return None
+    pattern = _str_arg(node.args[0])
+    if pattern is None:
+        return None
+    flags = ""
+    if len(node.args) > 1:
+        if _chain_names(node.args[1]) not in (["re", "IGNORECASE"], ["re", "I"]):
+            return None
+        flags = "i"
+    pattern = re.sub(r"(?<!\\)((?:\\\\)*)([\"'`/])", r"\1\\\2", pattern).replace(">>", "\\>\\>")
+    return f"/{pattern}/{flags}"
+
+
+def _text_match(node: ast.AST, flag: str = "i") -> str | None:
+    text = _str_arg(node)
+    return _regex(node) if text is None else json.dumps(text, ensure_ascii=False) + flag
+
+
+def _filter_part(call: ast.Call, kwargs: dict) -> str | None:
+    """``.filter(...)``: how codegen picks one of several similar elements."""
+    if len(kwargs) != 1 or call.args:
+        return None
+    (key, value), = kwargs.items()
+    if key in ("has_text", "has_not_text"):
+        match = _text_match(value)
+        return None if match is None else f"internal:{key.replace('_', '-')}={match}"
+    if key in ("has", "has_not"):
+        inner = _locator_to_selector(value)
+        return None if inner is None else f"internal:{key.replace('_', '-')}={json.dumps(inner, ensure_ascii=False)}"
+    if key == "visible" and isinstance(value, ast.Constant):
+        return f"visible={'true' if value.value else 'false'}"
+    return None
+
+
 def _locator_part(call: ast.Call) -> str | None:
     """One link of a locator chain as a Playwright selector, or ``None`` if it can't be expressed.
 
@@ -39,21 +79,24 @@ def _locator_part(call: ast.Call) -> str | None:
     exact = kwargs.pop("exact", None)
     flag = "s" if isinstance(exact, ast.Constant) and exact.value is True else "i"
     arg = _str_arg(call.args[0]) if call.args else None
-    if method == "filter":  # how codegen picks one row of a list or table
-        text = _str_arg(kwargs["has_text"]) if list(kwargs) == ["has_text"] and not call.args else None
-        return None if text is None else f"internal:has-text={json.dumps(text, ensure_ascii=False)}i"
+    if method == "filter":
+        return _filter_part(call, kwargs)
     if method == "nth" and len(call.args) == 1 and not kwargs:
         try:
             return f"nth={int(ast.literal_eval(call.args[0]))}"
         except (ValueError, TypeError):
             return None
+    if method == "get_by_text" and arg is None and call.args and not kwargs:
+        match = _regex(call.args[0])
+        return None if match is None else f"internal:text={match}"
     if arg is None:
         return None
     if method == "get_by_role":
-        name = _str_arg(kwargs.pop("name")) if "name" in kwargs else ""
+        node = kwargs.pop("name", None)
+        name = "" if node is None else _text_match(node, flag)
         if kwargs or name is None:
             return None
-        return f"internal:role={arg}[name={json.dumps(name, ensure_ascii=False)}{flag}]" if name else f"role={arg}"
+        return f"internal:role={arg}[name={name}]" if name else f"role={arg}"
     if kwargs:
         return None
     quoted = json.dumps(arg, ensure_ascii=False)
@@ -73,8 +116,17 @@ def _locator_to_selector(node: ast.AST) -> str | None:
     """Convert a chain such as ``page.locator('#row').get_by_role('button').nth(1)`` into one
     Playwright selector. Returns ``None`` if any link would be lost."""
     parts: list[str] = []
-    while not (isinstance(node, ast.Name) and node.id == "page"):
-        if isinstance(node, ast.Attribute) and node.attr in ("first", "last"):
+    while not (isinstance(node, ast.Name) and _PAGE_VAR.fullmatch(node.id)):
+        if isinstance(node, ast.Attribute) and node.attr == "content_frame":  # into an iframe
+            parts.append("internal:control=enter-frame")
+            node = node.value
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "frame_locator":
+            frame = _str_arg(node.args[0]) if len(node.args) == 1 else None
+            if frame is None:
+                return None
+            parts.append(f"{frame} >> internal:control=enter-frame")
+            node = node.func.value
+        elif isinstance(node, ast.Attribute) and node.attr in ("first", "last"):
             parts.append("nth=0" if node.attr == "first" else "nth=-1")
             node = node.value
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
@@ -102,6 +154,13 @@ def _chain_names(node: ast.AST) -> list[str]:
     return names[::-1]
 
 
+def _files(node: ast.AST) -> str | list[str] | None:
+    names = [_str_arg(n) for n in node.elts] if isinstance(node, ast.List) else [_str_arg(node)]
+    if not names or not all(names):
+        return None
+    return names if len(names) > 1 else names[0]
+
+
 def _to_action(call: ast.Call) -> dict[str, Any] | None:
     action = call.func.attr
     selector = _locator_to_selector(call.func.value)
@@ -115,11 +174,16 @@ def _to_action(call: ast.Call) -> dict[str, Any] | None:
         return {action: {"selector": selector, "position": position}}
     if call.keywords:
         return None
+    if action == "set_input_files" and len(call.args) == 1:
+        files = _files(call.args[0])
+        return None if files is None else {"upload": {"selector": selector, "file": files}}
     if action in ("click", "dblclick", "check", "uncheck") and not call.args:
         return {action: selector}
     value = _str_arg(call.args[0]) if len(call.args) == 1 else None
     if value is None:
         return None
+    if action == "fill" and value.startswith("C:\\fakepath\\"):  # how some recorders write a file choice
+        return {"upload": {"selector": selector, "file": value.rsplit("\\", 1)[-1]}}
     if action == "fill":
         return {"fill": {"selector": selector, "value": value}}
     if action == "select_option":
@@ -154,6 +218,12 @@ def _to_assertion(call: ast.Call) -> dict[str, Any] | None:
     return None
 
 
+def _page_of(node: ast.AST) -> str | None:
+    """The page variable (``page``, ``page1`` …) a locator or call starts from."""
+    names = _chain_names(node)
+    return names[0] if names and _PAGE_VAR.fullmatch(names[0]) else None
+
+
 def codegen_to_actions(py_source: str, start_url: str = "") -> tuple[str, list[dict[str, Any]]]:
     """Parse a Playwright Python codegen script into ``(initial_url, actions)``.
 
@@ -170,48 +240,119 @@ def codegen_to_actions(py_source: str, start_url: str = "") -> tuple[str, list[d
     initial_url = start_url
     actions: list[dict[str, Any]] = []
     problems: list[str] = []
+    tabs = {"page": 1}  # page variable -> tab number, in the order the tabs opened
+    popups: set[str] = set()  # the ``..._info`` names of ``expect_popup`` blocks
+    blank: set[str] = set()  # tabs the user opened that haven't loaded anything yet
+    current = 1
+    in_download: set[int] = set()  # statements inside ``with page.expect_download()``
+    in_chooser: set[int] = set()  # ... and inside ``expect_file_chooser``
+    chooser_selector = ""
+    extra_tabs: set[str] = set()  # popups that only delivered a download
+
+    def use(var: str) -> None:
+        nonlocal current
+        if tabs.setdefault(var, len(tabs) + 1) != current:
+            current = tabs[var]
+            actions.append({"switch_tab": current})
+
     for node in statements:
         if isinstance(node, ast.With):
             for item in node.items:
                 names = _chain_names(item.context_expr)
-                if names and names[-1].startswith("expect_"):
-                    problems.append("a popup, new tab, download or file chooser")
+                kind = names[-1] if names else ""
+                inside = {id(n) for stmt in node.body for n in ast.walk(stmt)}
+                if kind == "expect_download":
+                    in_download |= inside
+                elif kind == "expect_file_chooser":
+                    in_chooser |= inside
+                elif kind == "expect_popup" and isinstance(item.optional_vars, ast.Name):
+                    # A popup that just serves the file doesn't appear as a tab on replay.
+                    if id(node) in in_download or any(id(n) in in_download or _chain_names(n)[-1:] == ["expect_download"]
+                                                      for stmt in node.body for n in ast.walk(stmt)):
+                        extra_tabs.add(item.optional_vars.id)
+                    popups.add(item.optional_vars.id)
+                elif kind.startswith("expect_"):
+                    problems.append(kind)
             continue
         if isinstance(node, ast.Assign):
             names = _chain_names(node.value)
-            if names[-1:] == ["new_page"] and any(getattr(t, "id", "") != "page" for t in node.targets):
-                problems.append("a second tab")
+            var = next((t.id for t in node.targets if isinstance(t, ast.Name)), "")
+            if not _PAGE_VAR.fullmatch(var):
+                continue
+            if names[-1:] == ["new_page"] and var != "page":
+                tabs[var] = len(tabs) + 1
+                blank.add(var)
+            elif names[-1:] == ["value"] and names[0] in popups:
+                if names[0] in extra_tabs:
+                    extra_tabs.add(var)
+                else:
+                    tabs[var] = len(tabs) + 1
             continue
         call = node.value
         if not isinstance(call, ast.Call):
             continue
         names = _chain_names(call)
-        if not names or names[0] in ("context", "browser", "playwright") or names[-1] == "close":
+        if not names or names[0] in ("context", "browser", "playwright"):
             continue
-        if names == ["page", "goto"] and call.args and _str_arg(call.args[0]):
+        var = _page_of(call)
+        if var in extra_tabs and names == [var, "close"]:
+            continue
+        if names[-1] == "set_files" and chooser_selector and len(call.args) == 1:
+            files = _files(call.args[0])
+            if files is not None:
+                actions.append({"upload": {"selector": chooser_selector, "file": files}})
+                chooser_selector = ""
+                continue
+        if var and names == [var, "close"]:
+            actions.append({"close_tab": tabs.get(var, 1)})
+            continue
+        if var and names == [var, "goto"] and call.args and _str_arg(call.args[0]):
             url = _str_arg(call.args[0])
-            if not initial_url:
+            if var in blank:
+                blank.discard(var)
+                current = tabs[var]
+                actions.append({"open_tab": url})
+            elif not initial_url:
                 initial_url = url
-            elif url != initial_url:
+            elif url != initial_url or actions:
+                use(var)
                 actions.append({"goto": url})
             continue
-        if names[0] == "expect":
-            action = _to_assertion(call) if isinstance(call.func, ast.Attribute) else None
-        else:
-            action = _to_action(call) if names[0] == "page" and isinstance(call.func, ast.Attribute) else None
-        if action is None:
-            problems.append(f"{'.'.join(names)} (line {node.lineno})")
+        action = None
+        if isinstance(call.func, ast.Attribute):
+            if names[0] == "expect":
+                target = call.func.value  # expect(page1.get_by_text("x")).to_be_visible()
+                if isinstance(target, ast.Call) and target.args:
+                    var = _page_of(target.args[0])
+                action = _to_assertion(call)
+            elif var:
+                action = _to_action(call)
+        if action is None or var is None:
+            # The locator only: the arguments of the final call may be something typed.
+            shown = ast.unparse(call.func)
+            problems.append(f"{shown[:120]} (line {node.lineno})")
             continue
+        use(var)
+        if id(node) in in_download and "click" in action:
+            action = {"download": action["click"]}
+        elif id(node) in in_chooser and "click" in action:
+            chooser_selector = action["click"]
+            continue
+        elif "upload" in action and actions and actions[-1] == {"click": action["upload"]["selector"]}:
+            actions.pop()  # the click that opened the system file dialog
         actions.append(action)
     if problems:
         raise RecordingError(
             "Nothing was saved. The recording used things a browser step can't replay yet: "
             + "; ".join(dict.fromkeys(problems)) + "."
         )
+    # Closing the recorder closes every tab; those closes are not part of the flow.
+    while actions and next(iter(actions[-1])) == "close_tab":
+        actions.pop()
     return initial_url, actions
 
 
-_SECRET = re.compile(r"passw(or)?d|passcode|\bpwd\b|secret|otp|one.?time|\bm?pin\b|\bcvv\b|token|api.?key", re.I)
+_SECRET = re.compile(r"card.?number|passw(or)?d|passcode|\bpwd\b|secret|otp|one.?time|\bm?pin\b|\bcvv\b|token|api.?key", re.I)
 
 
 def redact_secrets(actions: list[dict[str, Any]], step_name: str) -> list[str]:
@@ -405,6 +546,12 @@ def run_recorder(
         notes.append(f"Passwords were not saved. Add {', '.join(secrets)} to your .env before running.")
     if storage_state:
         notes.append(f"{storage_state} holds login cookies. Keep it out of git.")
+
+    for action in actions:
+        if "upload" in action:
+            files = action["upload"]["file"]
+            notes.append("The recorder only sees a file's name. Set the full path of "
+                         f"{files if isinstance(files, str) else ', '.join(files)} in the step's Upload row.")
 
     step = build_recorded_step(unique, initial_url, actions, storage_state=storage_state)
     if doc is None:

@@ -178,6 +178,7 @@ class RetryConfig:
 VALID_BROWSER_ACTIONS = frozenset({
     "goto", "click", "dblclick", "fill", "select", "check", "uncheck", "press", "wait_for", "screenshot",
     "expect_visible", "expect_checked", "expect_text", "expect_value", "ask",
+    "open_tab", "switch_tab", "close_tab", "upload", "download",
 })
 VALID_BROWSER_EXTRACT_FROM = frozenset({"text", "value", "attr", "url", "title"})
 
@@ -203,7 +204,7 @@ def normalize_browser_actions(raw, step_name: str = "") -> list[dict]:
                 f"Use one of {sorted(VALID_BROWSER_ACTIONS)}."
             )
         if act_name in ("goto", "click", "dblclick", "check", "uncheck", "screenshot",
-                        "expect_visible", "expect_checked"):
+                        "expect_visible", "expect_checked", "download"):
             if isinstance(val, str):
                 out.append({act_name: val})
             elif isinstance(val, dict) and isinstance(val.get("selector") or val.get("url") or val.get("path"), str):
@@ -216,6 +217,21 @@ def normalize_browser_actions(raw, step_name: str = "") -> list[dict]:
                 out.append({act_name: val})
             else:
                 raise ConfigurationError(f"{where}action '{act_name}' requires a selector or string.")
+        elif act_name == "upload":
+            files = val.get("file") if isinstance(val, dict) else None
+            files = files if isinstance(files, list) else [files]
+            if not isinstance(val, dict) or not str(val.get("selector") or "").strip() or not files \
+                    or not all(isinstance(f, str) and f.strip() for f in files):
+                raise ConfigurationError(f"{where}action 'upload' needs a 'selector' and a 'file' path (or a list).")
+            out.append({act_name: dict(val)})
+        elif act_name == "open_tab":
+            if not isinstance(val, str) or not val.strip():
+                raise ConfigurationError(f"{where}action 'open_tab' needs a URL.")
+            out.append({act_name: val})
+        elif act_name in ("switch_tab", "close_tab"):
+            if not isinstance(val, int) or isinstance(val, bool) or val < 1:
+                raise ConfigurationError(f"{where}action '{act_name}' needs a tab number (1 is the first tab).")
+            out.append({act_name: val})
         elif act_name in ("fill", "select", "press", "expect_text", "expect_value", "ask"):
             if not isinstance(val, dict) or not isinstance(val.get("selector"), str) or not val["selector"].strip():
                 raise ConfigurationError(f"{where}action '{act_name}' requires a mapping with 'selector'.")

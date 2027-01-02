@@ -31,6 +31,8 @@ Thumbs.db
 .env
 # Browser login state (session cookies)
 .auth/
+# Files saved by browser steps
+downloads/
 
 # Results/output
 results.csv
