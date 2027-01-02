@@ -27,7 +27,8 @@ dependencies = [
     "requests",
     "pyyaml",
     "openpyxl",
-    "flask"
+    "flask",
+    "playwright>=1.40",
 ]
 
 [project.urls]

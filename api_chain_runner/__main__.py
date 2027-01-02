@@ -165,6 +165,30 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     """Parse arguments, run the chain, and print a summary."""
+    import sys
+
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
+    if raw_argv and raw_argv[0] == "record":
+        from api_chain_runner.recorder import build_record_parser, run_recorder
+
+        r_args = build_record_parser().parse_args(raw_argv[1:])
+        notes: list[str] = []
+        try:
+            yaml_text = run_recorder(
+                r_args.url,
+                name=r_args.name,
+                out_path=r_args.out,
+                storage_state=r_args.storage_state,
+                notes=notes,
+            )
+        except Exception as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
+        print(yaml_text)
+        for note in notes:
+            print(f"Note: {note}", file=sys.stderr)
+        return
+
     parser = build_parser()
     args = parser.parse_args(argv)
 

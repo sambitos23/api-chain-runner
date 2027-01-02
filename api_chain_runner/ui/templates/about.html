@@ -33,6 +33,7 @@
                     <a href="#dashboard">The dashboard</a>
                     <a href="#flow-page">The flow page</a>
                     <a href="#request-panel">Request panel</a>
+                    <a href="#browser-steps">Browser steps</a>
                     <a href="#environment">Environment</a>
                     <a href="#test-cases">Test cases</a>
                     <a href="#flow-docs">Flow documentation</a>
@@ -132,6 +133,7 @@ chain:
                             <tr><td><code>eval_keys</code>, <code>eval_condition</code></td><td>Pull response values into names and check them with an expression, with a success or failure message.</td></tr>
                             <tr><td><code>continue_on_error</code></td><td>Set to <code>false</code> to stop the chain when this step fails. The UI then offers Retry.</td></tr>
                             <tr><td><code>manual</code>, <code>instruction</code></td><td>A step with no HTTP call. The run waits until you confirm it.</td></tr>
+                            <tr><td><code>type: browser</code></td><td>Drive a web page in Chromium with a list of <code>actions</code> and <code>extract</code> values for later steps. With <code>fallback_to_manual</code>, a failed run becomes a manual step.</td></tr>
                         </tbody>
                     </table>
                 </section>
@@ -171,6 +173,13 @@ chain:
                 <section id="request-panel" class="guide-section">
                     <h2>Request panel</h2>
                     <p>Click a step in the sidebar list to open a Postman-style window that sends just that one request. You can change the method, URL, params, headers and body (JSON, form-data with file upload, or urlencoded) and read the response with status, time and size. <strong>Copy cURL</strong> copies the request for a terminal. Nothing you do here changes the YAML.</p>
+                </section>
+
+                <section id="browser-steps" class="guide-section">
+                    <h2>Recording browser steps</h2>
+                    <p><strong>Record Browser</strong> (on the dashboard, or under Step type when you add a step to a flow) opens a Chromium window on the computer running this server. Click and type through the page, then close the window to save a browser step.</p>
+                    <p>Click a browser step to edit its settings and actions. While it runs, a panel lists each action and marks the one that failed.</p>
+                    <p>Passwords and similar values are saved as <code>${ENV:...}</code> placeholders, so add them under Environment. Popups, new tabs, downloads, uploads and iframes can't be replayed yet, and a recording that uses them is not saved.</p>
                 </section>
 
                 <section id="environment" class="guide-section">

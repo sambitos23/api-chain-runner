@@ -133,7 +133,7 @@
         sidebarSteps.innerHTML = "";
         sidebarItems.length = 0;
         steps.forEach((step, i) => {
-            const method = (step.manual ? "MANUAL" : step.method || "").toUpperCase();
+            const method = (step.manual ? "MANUAL" : (step.browser ? "BROWSER" : step.method || "")).toUpperCase();
             const item = document.createElement("button");
             item.type = "button";
             item.className = "nav-step";
@@ -461,7 +461,7 @@
 
     function openRequestPanel(i) {
         const step = steps[i];
-        if (step.manual) { showDetail(step, i); return; } // no request to send
+        if (step.manual || step.browser) { showDetail(step, i); return; } // no HTTP request to send
         requestOpenIndex = i;
         lastResponse = null;
         isSending = false;
@@ -1149,6 +1149,7 @@
         detailSaveStatus.className = "detail-save-status";
 
         const isManual = step.manual;
+        const isBrowser = !!step.browser;
         const curMethod = step.method.toUpperCase();
         let html = "";
 
@@ -1157,9 +1158,12 @@
                 <div class="rp-seg" id="new-step-type" role="group" aria-label="Step type">
                     <button type="button" class="rp-seg-btn${isManual ? "" : " active"}" data-type="api">API request</button>
                     <button type="button" class="rp-seg-btn${isManual ? " active" : ""}" data-type="manual">Manual step</button>
+                    <button type="button" class="rp-seg-btn" data-type="browser">Record Browser</button>
                 </div></div>`;
         }
-        if (isManual) {
+        if (isBrowser) {
+            html += window.ACRBrowserEditor.html(step);
+        } else if (isManual) {
             // ── Manual step UI ──
             if (!isNew) html += `<div class="detail-row"><div class="detail-label">Type</div><div class="detail-value">Manual Step</div></div>`;
             html += inputRow("name", "Step Name", step.name || "");
@@ -1210,6 +1214,7 @@
         }
 
         detailBody.innerHTML = html;
+        if (isBrowser) window.ACRBrowserEditor.wire(detailBody, step);
         wireToggleSections();
         wireListFields();
         wireConditionFields();
@@ -1220,6 +1225,13 @@
         if (isNew) {
             // Switching type rebuilds the form but keeps whatever name was already typed.
             detailBody.querySelectorAll("#new-step-type .rp-seg-btn").forEach(btn => btn.addEventListener("click", () => {
+                if (btn.dataset.type === "browser") {
+                    // A browser step is recorded, not typed in: hand over to the recorder.
+                    const typedName = detailBody.querySelector('[data-field="name"]')?.value.trim() || "";
+                    detailOverlay.classList.add("hidden");
+                    window.ACRRecorder.open({ position: insertPosition, name: typedName });
+                    return;
+                }
                 const wantManual = btn.dataset.type === "manual";
                 if (wantManual === !!isManual) return;
                 const typedName = detailBody.querySelector('[data-field="name"]')?.value || "";
@@ -1598,9 +1610,48 @@
         }
     });
 
+    async function saveStep(updates) {
+        detailSaveStatus.textContent = "Saving...";
+        detailSaveStatus.className = "detail-save-status";
+
+        try {
+            const endpoint = isCreatingStep
+                ? `/api/flow/${FLOW_PATH}/step`
+                : `/api/flow/${FLOW_PATH}/step/${currentStepIndex}`;
+            const body = isCreatingStep ? { step: updates, position: insertPosition } : { updates };
+            const res = await fetch(endpoint, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body),
+            });
+            const data = await res.json();
+            if (data.success) {
+                detailSaveStatus.textContent = isCreatingStep ? "✓ Step added" : "✓ Saved";
+                detailSaveStatus.className = "detail-save-status success";
+                setTimeout(() => location.reload(), 1200);
+            } else {
+                detailSaveStatus.textContent = "✗ " + (data.error || "Failed");
+                detailSaveStatus.className = "detail-save-status error";
+            }
+        } catch (err) {
+            detailSaveStatus.textContent = "✗ " + err.message;
+            detailSaveStatus.className = "detail-save-status error";
+        }
+    }
+
     // ── Save step changes from drawer ────────────────────────
     detailSave.addEventListener("click", async () => {
         if (!isCreatingStep && currentStepIndex < 0) return;
+        if (detailBody.querySelector("#browser-editor")) {
+            try {
+                await saveStep(window.ACRBrowserEditor.collect(detailBody));
+            } catch (err) {
+                detailSaveStatus.textContent = err.message;
+                detailSaveStatus.className = "detail-save-status error";
+                err.focus?.focus();
+            }
+            return;
+        }
         const editables = detailBody.querySelectorAll(".detail-editable, .detail-editable-input, .detail-select");
         const updates = {};
 
@@ -1764,32 +1815,7 @@
             updates.retry = false;
         }
 
-        detailSaveStatus.textContent = "Saving...";
-        detailSaveStatus.className = "detail-save-status";
-
-        try {
-            const endpoint = isCreatingStep
-                ? `/api/flow/${FLOW_PATH}/step`
-                : `/api/flow/${FLOW_PATH}/step/${currentStepIndex}`;
-            const body = isCreatingStep ? { step: updates, position: insertPosition } : { updates };
-            const res = await fetch(endpoint, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(body),
-            });
-            const data = await res.json();
-            if (data.success) {
-                detailSaveStatus.textContent = isCreatingStep ? "✓ Step added" : "✓ Saved";
-                detailSaveStatus.className = "detail-save-status success";
-                setTimeout(() => location.reload(), 1200);
-            } else {
-                detailSaveStatus.textContent = "✗ " + (data.error || "Failed");
-                detailSaveStatus.className = "detail-save-status error";
-            }
-        } catch (err) {
-            detailSaveStatus.textContent = "✗ " + err.message;
-            detailSaveStatus.className = "detail-save-status error";
-        }
+        await saveStep(updates);
     });
 
     detailDelete.addEventListener("click", () => {
@@ -1955,6 +1981,7 @@
                 const res = await fetch(`/api/run/${runId}`);
                 const data = await res.json();
                 updateStepStates(data, runId);
+                window.ACRBrowserProgress.update(runId, data);
 
                 if (data.status === "running") {
                     const done = data.results.length;

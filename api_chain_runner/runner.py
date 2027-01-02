@@ -22,6 +22,8 @@ from api_chain_runner.models import (
     StepDefinition,
     StepResult,
     VALID_CONDITION_OPERATORS,
+    normalize_browser_actions,
+    normalize_browser_extract,
     normalize_manual_inputs,
     validate_steps,
 )
@@ -226,6 +228,35 @@ class ChainRunner:
                     delay=int(entry.get("delay", 0)),
                     continue_on_error=entry.get("continue_on_error", True),
                     retry=retry,
+                    eval_keys=entry.get("eval_keys"),
+                    eval_condition=entry.get("eval_condition"),
+                    success_message=entry.get("success_message"),
+                    failure_message=entry.get("failure_message"),
+                )
+                steps.append(step)
+                continue
+
+            # Handle browser steps (Playwright)
+            if str(entry.get("type") or "").strip().lower() == "browser" or entry.get("browser") is True:
+                step = StepDefinition(
+                    name=entry["name"],
+                    url=str(entry.get("url") or ""),
+                    method="BROWSER",
+                    headers={},
+                    browser=True,
+                    browser_actions=normalize_browser_actions(entry.get("actions"), entry["name"]),
+                    browser_extract=normalize_browser_extract(entry.get("extract"), entry["name"]),
+                    browser_headless=entry.get("headless", True) is not False,
+                    browser_storage_state=entry.get("storage_state"),
+                    fallback_to_manual=bool(entry.get("fallback_to_manual", False)),
+                    instruction=entry.get("instruction") or f"Complete browser step '{entry['name']}' manually and continue.",
+                    inputs=normalize_manual_inputs(entry.get("inputs"), entry["name"]) if entry.get("inputs") else None,
+                    print_ref=entry.get("print_ref"),
+                    condition=condition,
+                    delay=int(entry.get("delay", 0)),
+                    continue_on_error=entry.get("continue_on_error", True),
+                    retry=retry,
+                    timeout=float(entry.get("timeout", 30)),
                     eval_keys=entry.get("eval_keys"),
                     eval_condition=entry.get("eval_condition"),
                     success_message=entry.get("success_message"),
@@ -514,6 +545,47 @@ class ChainRunner:
                 if step.manual:
                     result = self._handle_manual_step(idx, total, step)
                     results.append(result)
+                    continue
+
+                # Handle browser steps (Playwright)
+                if step.browser:
+                    from api_chain_runner.browser import execute_browser_step
+                    print(f"[{idx}/{total}] 🌐 {step.name} running in browser....")
+                    if step.delay > 0:
+                        self._interruptible_sleep(step.delay)
+                    try:
+                        result = execute_browser_step(step, self.executor.resolver, self.store)
+                    except ReferenceError as exc:
+                        result = StepResult(
+                            step_name=step.name, status_code=-1, response_body="",
+                            duration_ms=0.0, success=False, error=str(exc),
+                        )
+                    body = result.response_body
+                    self.logger.log(
+                        LogEntry(
+                            timestamp=datetime.now(IST).isoformat(),
+                            step_name=step.name,
+                            method="BROWSER",
+                            url=(body.get("url") if isinstance(body, dict) else None) or step.url,
+                            request_headers="{}",
+                            request_body="",
+                            status_code=result.status_code,
+                            response_body=json.dumps(body, default=str) if isinstance(body, dict) else str(body),
+                            duration_ms=result.duration_ms,
+                            error=result.error,
+                        )
+                    )
+                    if not result.success and step.fallback_to_manual:
+                        print(f"         ⚠️ Browser step failed ({result.error}) — falling back to manual step.")
+                        result = self._handle_manual_step(idx, total, step)
+                    elif result.success:
+                        print(f"         ✅ Browser step passed ({result.duration_ms:.0f}ms)")
+                    else:
+                        print(f"         ❌ Browser step failed ({result.duration_ms:.0f}ms) — {result.error}")
+                    results.append(result)
+                    if not result.success and not step.continue_on_error:
+                        print(f"\n⛔ Stopping chain: '{step.name}' failed and continue_on_error=false.")
+                        break
                     continue
 
                 print(f"[{idx}/{total}] ▶ {step.name} running....")
