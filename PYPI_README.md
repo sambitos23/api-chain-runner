@@ -613,7 +613,7 @@ Playwright is installed with `api-chain-runner`. Chromium is downloaded the firs
     ref_id: { from: "text", selector: ".ref-id" }
 ```
 
-- **Supported `actions`:** `goto`, `click`, `dblclick`, `fill`, `select`, `check`, `uncheck`, `press`, `ask`, `wait_for` (`selector`, `url_contains`, or `ms`), `screenshot`, and the assertions below.
+- **Supported `actions`:** `goto`, `click`, `dblclick`, `fill`, `select`, `check`, `uncheck`, `press`, `ask`, `open_tab`, `switch_tab`, `close_tab`, `upload`, `download`, `wait_for` (`selector`, `url_contains`, or `ms`), `screenshot`, and the assertions below.
 - **Supported `extract` (`from`):** `text`, `value`, `attr` (plus `attr:` name), `url`, and `title`.
 - **Record clicks & fills automatically:** In the Web UI, click **Record Browser** on the Dashboard (or, inside a flow, **+** then **Record Browser** under Step type), or run `python -m api_chain_runner record <url> -o flow.yaml` from the CLI — close the recorder window when done to save the YAML `browser` step.
 
@@ -627,6 +627,13 @@ Playwright is installed with `api-chain-runner`. Chromium is downloaded the firs
 
 For one box per digit, give the first box as the `selector`. The recorder doesn't create `ask`: in the step drawer, change the recorded OTP row to **Ask me for a value**.
 
+**Tabs and popups:** they are recorded and replayed. Tabs are numbered in the order they open, starting at 1: `switch_tab: 2` waits for the second tab and continues there, `open_tab: <url>` opens one, and `close_tab: 2` closes it.
+
+**Iframes, uploads and downloads:** all three are recorded and replayed.
+- Elements inside an iframe have `internal:control=enter-frame` in their selector: `iframe[title="Pay"] >> internal:control=enter-frame >> #card`.
+- `upload: {selector, file}` needs the file's path, relative to the folder you run from or absolute. The recorder only sees the file name, so fill in the path afterwards.
+- `download: <selector>` clicks and saves the file in `downloads/` (or `{selector, path}`). Later steps can use `${<step_name>.download_path}`.
+
 **Manual fallback values:** if later steps use a value from `extract`, add `inputs` with the same key to the browser step. With `fallback_to_manual: true`, you are asked for it when the automation fails.
 
 **Assertions:** check the page with `expect_visible: <selector>`, `expect_checked: <selector>`, `expect_text: {selector, contains}` (or `equals`) and `expect_value: {selector, value}`. The recorder's Assert buttons save these. A failed assertion fails the step.
@@ -639,7 +646,7 @@ For one box per digit, give the first box as the `selector`. The recorder doesn'
 
 - Values typed into password, OTP, PIN, CVV, token or API key fields are not saved. The step gets a `${ENV:<STEP_NAME>_SECRET}` placeholder; add that variable to your `.env`. Detection goes by the field's label or selector, so check the YAML before you commit it.
 - The storage state file holds login cookies. Keep it out of git (for example add `.auth/` to `.gitignore`).
-- Popups, new tabs, downloads, file uploads, iframes and keyboard or mouse actions outside an element can't be replayed yet. The recorder then saves nothing and says which interaction it was.
+- Keyboard or mouse actions outside an element can't be replayed yet. The recorder then saves nothing and says which interaction it was.
 - A step is appended to an existing flow without rewriting the rest of the file. A file without a `chain` list is left unchanged.
 
 ### Pause / Resume

@@ -6,7 +6,7 @@
 
     const TYPES = [
         ["click", "Click"], ["dblclick", "Double click"], ["fill", "Type text"], ["select", "Choose option"],
-        ["press", "Press key"], ["ask", "Ask me for a value"], ["check", "Tick checkbox"], ["uncheck", "Untick checkbox"], ["goto", "Open URL"],
+        ["press", "Press key"], ["ask", "Ask me for a value"], ["check", "Tick checkbox"], ["uncheck", "Untick checkbox"], ["goto", "Open URL"], ["upload", "Upload file"], ["download", "Download file"], ["open_tab", "Open new tab"], ["switch_tab", "Switch tab"], ["close_tab", "Close tab"],
         ["wait_for", "Wait for"], ["screenshot", "Screenshot"], ["expect_visible", "Assert visible"],
         ["expect_text", "Assert text"], ["expect_value", "Assert field value"], ["expect_checked", "Assert ticked"],
     ];
@@ -20,6 +20,8 @@
         const text = typeof raw === "string" ? raw : "";
         if (type === "goto") return { target: text || obj.url || "" };
         if (type === "screenshot") return { target: text || obj.path || "" };
+        if (type === "open_tab") return { target: text };
+        if (type === "switch_tab" || type === "close_tab") return { target: String(raw || "") };
         if (type === "wait_for") {
             const mode = obj.selector !== undefined ? "selector" : obj.url_contains !== undefined ? "url_contains" : "ms";
             const ms = typeof raw === "number" ? raw : obj.ms;
@@ -28,6 +30,8 @@
         const out = { target: text || obj.selector || "" };
         if (CLICKS[type] && obj.position) out.position = `${obj.position.x}, ${obj.position.y}`;
         if (NEEDS_VALUE[type]) out.value = String(obj.value ?? "");
+        if (type === "upload") out.value = [].concat(obj.file || []).join(" | ");
+        if (type === "download") out.value = String(obj.path ?? "");
         if (type === "ask") {
             out.value = String(obj.label ?? "");
             out.mode = obj.secret ? "hidden" : "shown";
@@ -44,6 +48,8 @@
     function actionOf(type, fields, original) {
         const keep = original && original.type === type && original.raw && typeof original.raw === "object" ? { ...original.raw } : {};
         const { target, value, mode, position } = fields;
+        if (type === "open_tab") return target;
+        if (type === "switch_tab" || type === "close_tab") return Number(target);
         if (CLICKS[type]) {
             delete keep.position;
             if (position) return { ...keep, selector: target, position };
@@ -55,6 +61,14 @@
             return { ...keep, [mode]: mode === "ms" ? Number(target) : target };
         }
         if (NEEDS_VALUE[type]) return { ...keep, selector: target, value };
+        if (type === "upload") {
+            const files = value.split("|").map((f) => f.trim()).filter(Boolean);
+            return { ...keep, selector: target, file: files.length > 1 ? files : files[0] || "" };
+        }
+        if (type === "download") {
+            delete keep.path;
+            return value.trim() || Object.keys(keep).length ? { ...keep, selector: target, ...(value.trim() ? { path: value.trim() } : {}) } : target;
+        }
         if (type === "ask") {
             delete keep.label; delete keep.secret;
             return { ...keep, selector: target, ...(value ? { label: value } : {}), ...(mode === "hidden" ? { secret: true } : {}) };
@@ -78,6 +92,8 @@
 
     function rowBody(type, f) {
         if (type === "goto") return input("ba-target", f.target, "https://…", "URL");
+        if (type === "open_tab") return input("ba-target", f.target || "", "https://…", "URL");
+        if (type === "switch_tab" || type === "close_tab") return input("ba-target", f.target || "", "Tab number (1 is the first)", "Tab number");
         if (type === "screenshot") return input("ba-target", f.target, "shots/page.png", "File path");
         if (type === "wait_for") {
             return select("ba-mode", [["selector", "element"], ["url_contains", "URL contains"], ["ms", "milliseconds"]], f.mode || "selector", "Wait for what")
@@ -85,6 +101,8 @@
         }
         let html = input("ba-target", f.target || "", "Selector", "Selector");
         if (type === "expect_text") html += select("ba-mode", [["contains", "contains"], ["equals", "is exactly"]], f.mode || "contains", "Match") + input("ba-value", f.value || "", "Expected text", "Expected text");
+        else if (type === "upload") html += input("ba-value", f.value || "", "Full path of the file (several: a | b)", "File path");
+        else if (type === "download") html += input("ba-value", f.value || "", "Save to (optional, default downloads/)", "Save to");
         else if (type === "ask") html += input("ba-value", f.value || "", "What to ask, e.g. OTP", "Question") + select("ba-mode", [["shown", "show what I type"], ["hidden", "hide what I type"]], f.mode || "shown", "Visibility");
         else if (NEEDS_VALUE[type]) html += input("ba-value", f.value || "", NEEDS_VALUE[type], NEEDS_VALUE[type]);
         else if (CLICKS[type]) html += input("ba-position", f.position || "", "Click at x, y (optional, default: centre)", "Click position");
@@ -176,7 +194,9 @@
                 if (!spot) fail(`Action ${i + 1}: write the click position as x, y`, spotEl);
                 fields.position = { x: Number(spot[1]), y: Number(spot[2]) };
             }
+            if (type === "upload" && !fields.value.trim()) fail(`Action ${i + 1}: fill in File path`, row.querySelector(".ba-value"));
             if (!fields.target) fail(`Action ${i + 1}: fill in ${targetEl.getAttribute("aria-label")}`, targetEl);
+            if ((type === "switch_tab" || type === "close_tab") && !/^[1-9]\d*$/.test(fields.target)) fail(`Action ${i + 1}: the tab number is 1, 2, 3…`, targetEl);
             if (fields.mode === "ms" && !(Number(fields.target) >= 0)) fail(`Action ${i + 1}: milliseconds must be a number`, targetEl);
             return { [type]: actionOf(type, fields, row.original) };
         });
