@@ -250,6 +250,10 @@
             card.appendChild(instrBlock);
         }
 
+        // A browser step that fell back to manual: show how far the automation got.
+        if (data.browser_progress && data.browser_progress.step_name === data.manual_step_name && window.ACRBrowserProgress) {
+            card.appendChild(window.ACRBrowserProgress.list(data.browser_progress.items));
+        }
         if (data.manual_print_ref && Object.keys(data.manual_print_ref).length) {
             const refBlock = document.createElement("div");
             refBlock.className = "manual-refs";

@@ -209,7 +209,7 @@
     }
 
     // ── table ────────────────────────────────────────────────
-    function methodOf(step) { return step.manual ? "MANUAL" : String(step.method || "GET").toUpperCase(); }
+    function methodOf(step) { return step.manual ? "MANUAL" : (step.browser ? "BROWSER" : String(step.method || "GET").toUpperCase()); }
 
     function headHtml() {
         const all = rows.length && rows.every(r => selected.has(r.uid));

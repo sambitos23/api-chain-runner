@@ -1,5 +1,6 @@
 requests
 pyyaml
+playwright>=1.40
 
 # only needed for xlsx export
 openpyxl

@@ -25,6 +25,7 @@ from flask import Flask, jsonify, redirect, render_template, request, Response
 from api_chain_runner.runner import ChainRunner, _substitute_env_vars
 from api_chain_runner import cases as case_tools
 from api_chain_runner.models import VALID_CONDITION_OPERATORS, ConfigurationError, normalize_auth, normalize_manual_inputs
+from api_chain_runner.models import normalize_browser_actions, normalize_browser_extract
 from api_chain_runner.pause import RunStopped
 
 app = Flask(
@@ -171,10 +172,18 @@ def _parse_chain(filepath: str) -> dict:
         if not isinstance(step, dict):
             continue
         condition = _normalize_conditions(step.get("condition"))
+        is_browser = str(step.get("type") or "").strip().lower() == "browser" or step.get("browser") is True
         step_info = {
             "name": step.get("name", "unnamed"),
-            "method": step.get("method", "MANUAL") if not step.get("manual") else "MANUAL",
+            "method": "MANUAL" if step.get("manual") else ("BROWSER" if is_browser else step.get("method", "GET")),
             "url": step.get("url", ""),
+            "browser": is_browser,
+            "actions": step.get("actions", []),
+            "extract": step.get("extract"),
+            "headless": step.get("headless", True),
+            "storage_state": step.get("storage_state"),
+            "fallback_to_manual": bool(step.get("fallback_to_manual", False)),
+            "timeout": step.get("timeout", 30),
             "continue_on_error": step.get("continue_on_error", True),
             "delay": step.get("delay", 0),
             "has_polling": isinstance(step.get("polling"), dict),
@@ -593,6 +602,7 @@ def _new_run_state() -> dict:
         "retryable": False,
         "failed_step_index": None,
         "live": None,
+        "browser_progress": None,  # {"seq", "step_name", "items"} for the latest browser step
         "delay": None,  # {"step_index", "seconds", "remaining"} while a step waits out its delay
     }
 
@@ -761,6 +771,67 @@ def _run_chain_thread_inner(
                         "error": None,
                         "manual": True,
                     }
+                elif step.browser:
+                    from api_chain_runner.browser import execute_browser_step, summarize_error
+                    if step.delay > 0:
+                        _wait_step_delay(run_id, runner, idx, step.delay)
+                        if runner.pause_controller.stop_requested:
+                            raise RunStopped()
+
+                    execution_time = _local_timestamp()
+                    def show_progress(items, seq=idx, name=step.name):
+                        with _run_lock:
+                            _active_runs[run_id]["browser_progress"] = {"seq": seq, "step_name": name, "items": items}
+
+                    result = execute_browser_step(step, runner.executor.resolver, runner.store, on_progress=show_progress)
+                    if not result.success and step.fallback_to_manual:
+                        manual_evt = _manual_events.get(run_id)
+                        if manual_evt:
+                            manual_evt.clear()
+                        _manual_values.pop(run_id, None)
+                        base_instr = step.instruction or f"Complete browser step '{step.name}' manually and continue."
+                        print(f"Browser step '{step.name}' fell back to manual: {result.error}")  # full call log
+                        instruction_text, instruction_unresolved = runner.resolve_text(base_instr)
+                        instruction_text += f"\nBrowser automation failed: {summarize_error(result.error)}"
+                        with _run_lock:
+                            _active_runs[run_id]["manual_seq"] = _active_runs[run_id].get("manual_seq", 0) + 1
+                            _active_runs[run_id]["waiting_manual"] = True
+                            _active_runs[run_id]["manual_instruction"] = instruction_text
+                            _active_runs[run_id]["manual_unresolved"] = instruction_unresolved
+                            _active_runs[run_id]["manual_step_name"] = step.name
+                            _active_runs[run_id]["manual_print_ref"] = {}
+                            _active_runs[run_id]["manual_inputs"] = list(step.inputs or [])
+                        if manual_evt:
+                            manual_evt.wait()
+                        with _run_lock:
+                            _active_runs[run_id]["waiting_manual"] = False
+                            _active_runs[run_id]["manual_instruction"] = ""
+                            _active_runs[run_id]["manual_unresolved"] = []
+                            _active_runs[run_id]["manual_step_name"] = ""
+                            _active_runs[run_id]["manual_print_ref"] = []
+                            _active_runs[run_id]["manual_inputs"] = []
+                        if runner.pause_controller.stop_requested:
+                            _manual_values.pop(run_id, None)
+                            raise RunStopped()
+                        if step.inputs:
+                            runner.store.save(step.name, _manual_values.pop(run_id, {}))
+                        step_result = {
+                            "step_name": step.name, "status_code": 0, "success": True,
+                            "duration_ms": round(result.duration_ms, 1), "executed_at": execution_time,
+                            "error": None, "manual": True,
+                        }
+                    else:
+                        resp_preview = json.dumps(result.response_body, indent=2, default=str) if isinstance(result.response_body, (dict, list)) else str(result.response_body)
+                        step_result = {
+                            "step_name": result.step_name, "status_code": result.status_code,
+                            "success": result.success, "duration_ms": round(result.duration_ms, 1),
+                            "executed_at": execution_time, "error": result.error,
+                            "response_body": resp_preview, "browser": True,
+                        }
+                        if not result.success and not step.continue_on_error:
+                            _abort_run(run_id, runner, filepath, idx, step_result)
+                            return
+
                 else:
                     if step.delay > 0:
                         _wait_step_delay(run_id, runner, idx, step.delay)
@@ -1557,8 +1628,17 @@ def api_step_update(flow_path, step_index):
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
 
+        if str(step.get("type") or "").lower() == "browser" or step.get("browser") is True:
+            probe = {**step, **updates}
+            try:
+                actions = normalize_browser_actions(probe.get("actions"), str(probe.get("name", "")))
+                normalize_browser_extract(probe.get("extract"), str(probe.get("name", "")))
+            except ConfigurationError as exc:
+                return jsonify({"error": str(exc)}), 400
+            if not str(probe.get("url") or "").strip() and not any("goto" in a for a in actions):
+                return jsonify({"error": "A browser step needs a URL or an 'Open URL' action."}), 400
         # Apply updates to allowed fields
-        allowed = {"name", "payload", "headers", "url", "unique_fields", "delay", "continue_on_error", "method", "files", "print_keys", "polling", "eval_keys", "eval_condition", "success_message", "failure_message", "manual", "instruction", "print_ref", "retry", "condition", "inputs", "auth", "body_type"}
+        allowed = {"actions", "extract", "headless", "storage_state", "fallback_to_manual", "timeout", "name", "payload", "headers", "url", "unique_fields", "delay", "continue_on_error", "method", "files", "print_keys", "polling", "eval_keys", "eval_condition", "success_message", "failure_message", "manual", "instruction", "print_ref", "retry", "condition", "inputs", "auth", "body_type"}
         for key, value in updates.items():
             if key not in allowed:
                 continue
@@ -2388,6 +2468,54 @@ def serve_doc_image(img_path):
     """Serve uploaded doc images."""
     from flask import send_from_directory
     return send_from_directory(os.path.join(_flow_dir, "docs"), img_path)
+
+
+@app.route("/api/browser/record", methods=["POST"])
+def api_browser_record():
+    """Launch Playwright codegen to record clicks/fills and save a browser step to a flow YAML."""
+    if not _same_origin(request) or request.headers.get("X-ACR-Request") != "1":
+        return jsonify({"error": "cross-origin requests are not allowed"}), 403
+    data = request.get_json(silent=True) or {}
+    url = str(data.get("url") or "").strip()
+    if not (url.startswith("http://") or url.startswith("https://")):
+        return jsonify({"error": "Enter a valid http:// or https:// URL"}), 400
+    step_name = re.sub(r"[^A-Za-z0-9_-]+", "_", str(data.get("name") or "browser_step").strip()).strip("_") or "browser_step"
+    storage_state = str(data.get("storage_state") or "").strip() or None
+
+    root = os.path.realpath(_flow_dir)
+    flow_path = str(data.get("flow_path") or "").strip()
+    if flow_path:
+        target = os.path.realpath(os.path.join(root, flow_path))
+        if target != root and not target.startswith(root + os.sep):
+            return jsonify({"error": "Invalid flow path"}), 400
+        if not os.path.isfile(target):
+            return jsonify({"error": "Flow not found"}), 404
+    else:
+        raw_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(data.get("new_flow_name") or "recorded_flow").strip()).strip("._")
+        raw_name = re.sub(r"\.ya?ml$", "", raw_name, flags=re.IGNORECASE)[:80] or "recorded_flow"
+        folder = str(data.get("folder") or "").strip().strip("/")
+        target_dir = os.path.realpath(os.path.join(root, folder))
+        if target_dir != root and not target_dir.startswith(root + os.sep):
+            return jsonify({"error": "Invalid folder"}), 400
+        if not os.path.isdir(target_dir):
+            return jsonify({"error": "Folder does not exist"}), 404
+        target = os.path.join(target_dir, f"{raw_name}.yaml")
+        if os.path.exists(target):
+            return jsonify({"error": f"A flow called '{raw_name}' already exists. Choose another name."}), 409
+
+    position = data.get("position")
+    if position is not None and (isinstance(position, bool) or not isinstance(position, int) or position < 0):
+        return jsonify({"error": "position must be a whole number"}), 400
+
+    from api_chain_runner.recorder import run_recorder
+    notes: list[str] = []
+    try:
+        yaml_text = run_recorder(url, name=step_name, out_path=target, storage_state=storage_state, notes=notes,
+                                 position=position)
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 400
+    rel = os.path.relpath(target, root).replace(os.sep, "/")
+    return jsonify({"success": True, "path": rel, "yaml": yaml_text, "notes": notes})
 
 
 def start_server(flow_dir: str = ".", host: str = "127.0.0.1", port: int = 5656):

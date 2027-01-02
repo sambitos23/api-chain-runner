@@ -175,6 +175,90 @@ class RetryConfig:
     retry_on: list[str] = field(default_factory=lambda: list(DEFAULT_RETRY_ON))
 
 
+VALID_BROWSER_ACTIONS = frozenset({
+    "goto", "click", "dblclick", "fill", "select", "check", "uncheck", "press", "wait_for", "screenshot",
+    "expect_visible", "expect_checked", "expect_text", "expect_value",
+})
+VALID_BROWSER_EXTRACT_FROM = frozenset({"text", "value", "attr", "url", "title"})
+
+
+def normalize_browser_actions(raw, step_name: str = "") -> list[dict]:
+    """Validate and normalise a browser step's ``actions`` list."""
+    if raw is None:
+        return []
+    where = f"Step '{step_name}': " if step_name else ""
+    if not isinstance(raw, list):
+        raise ConfigurationError(f"{where}'actions' must be a list.")
+    out: list[dict] = []
+    for idx, item in enumerate(raw):
+        if not isinstance(item, dict) or len(item) != 1:
+            raise ConfigurationError(
+                f"{where}action at index {idx} must be a mapping with a single action key."
+            )
+        act, val = next(iter(item.items()))
+        act_name = str(act).strip().lower()
+        if act_name not in VALID_BROWSER_ACTIONS:
+            raise ConfigurationError(
+                f"{where}unsupported browser action '{act}'. "
+                f"Use one of {sorted(VALID_BROWSER_ACTIONS)}."
+            )
+        if act_name in ("goto", "click", "dblclick", "check", "uncheck", "screenshot",
+                        "expect_visible", "expect_checked"):
+            if isinstance(val, str):
+                out.append({act_name: val})
+            elif isinstance(val, dict) and isinstance(val.get("selector") or val.get("url") or val.get("path"), str):
+                position = val.get("position")
+                if position is not None and not (
+                    isinstance(position, dict) and set(position) == {"x", "y"}
+                    and all(isinstance(n, (int, float)) and n >= 0 for n in position.values())
+                ):
+                    raise ConfigurationError(f"{where}action '{act_name}': 'position' needs numbers x and y (0 or more).")
+                out.append({act_name: val})
+            else:
+                raise ConfigurationError(f"{where}action '{act_name}' requires a selector or string.")
+        elif act_name in ("fill", "select", "press", "expect_text", "expect_value"):
+            if not isinstance(val, dict) or not isinstance(val.get("selector"), str) or not val["selector"].strip():
+                raise ConfigurationError(f"{where}action '{act_name}' requires a mapping with 'selector'.")
+            if act_name == "expect_text" and ("contains" in val) == ("equals" in val):
+                raise ConfigurationError(f"{where}action 'expect_text' needs exactly one of 'contains' or 'equals'.")
+            if act_name == "expect_value" and "value" not in val:
+                raise ConfigurationError(f"{where}action 'expect_value' needs 'value'.")
+            out.append({act_name: dict(val)})
+        elif act_name == "wait_for":
+            if isinstance(val, (int, float)):
+                out.append({"wait_for": {"ms": int(val)}})
+            elif isinstance(val, dict):
+                out.append({"wait_for": dict(val)})
+            else:
+                raise ConfigurationError(f"{where}action 'wait_for' must be a mapping or number of ms.")
+    return out
+
+
+def normalize_browser_extract(raw, step_name: str = "") -> dict[str, dict] | None:
+    """Validate and normalise a browser step's ``extract`` mapping."""
+    if raw is None:
+        return None
+    where = f"Step '{step_name}': " if step_name else ""
+    if not isinstance(raw, dict):
+        raise ConfigurationError(f"{where}'extract' on a browser step must be a mapping.")
+    out: dict[str, dict] = {}
+    for key, spec in raw.items():
+        if not isinstance(spec, dict):
+            raise ConfigurationError(f"{where}browser extract '{key}' must be a mapping.")
+        src = str(spec.get("from", "text")).strip().lower()
+        if src not in VALID_BROWSER_EXTRACT_FROM:
+            raise ConfigurationError(
+                f"{where}browser extract '{key}' has invalid 'from': '{src}'. "
+                f"Use one of {sorted(VALID_BROWSER_EXTRACT_FROM)}."
+            )
+        if src in ("text", "value", "attr") and not str(spec.get("selector") or "").strip():
+            raise ConfigurationError(f"{where}browser extract '{key}' with from='{src}' needs 'selector'.")
+        if src == "attr" and not str(spec.get("attr") or "").strip():
+            raise ConfigurationError(f"{where}browser extract '{key}' with from='attr' needs 'attr'.")
+        out[str(key)] = {**spec, "from": src}
+    return out
+
+
 @dataclass
 class StepDefinition:
     """A single step in an API chain."""
@@ -206,6 +290,12 @@ class StepDefinition:
     timeout: float = 30
     follow_redirects: bool = True
     verify_ssl: bool = True
+    browser: bool = False
+    browser_actions: list[dict] | None = None
+    browser_extract: dict[str, dict] | None = None
+    browser_headless: bool = True
+    browser_storage_state: str | None = None
+    fallback_to_manual: bool = False
 
     def validate(self) -> None:
         """Validate this step definition.
@@ -224,6 +314,21 @@ class StepDefinition:
                 )
             normalize_manual_inputs(self.inputs, self.name)
             return
+        # Browser steps use Playwright instead of HTTP requests
+        if self.browser:
+            normalize_browser_actions(self.browser_actions, self.name)
+            normalize_browser_extract(self.browser_extract, self.name)
+            # Inputs are asked only when the step falls back to manual.
+            if self.inputs and not self.fallback_to_manual:
+                raise ConfigurationError(f"Step '{self.name}': 'inputs' on a browser step needs fallback_to_manual.")
+            normalize_manual_inputs(self.inputs, self.name)
+            has_goto = any("goto" in a for a in (self.browser_actions or []))
+            if not (self.url and self.url.strip()) and not has_goto:
+                raise ConfigurationError(
+                    f"Step '{self.name}': browser steps need a 'url' or a 'goto' action."
+                )
+            return
+
         if self.inputs:
             raise ConfigurationError(f"Step '{self.name}': 'inputs' is only supported on manual steps.")
 

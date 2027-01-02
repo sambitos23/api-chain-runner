@@ -43,6 +43,7 @@ Write each API call once in a YAML file. API Chain Runner runs them in order and
 | 🔁 **Retry and polling** | Timeouts and 5xx errors are retried. Poll a step until `status` is `APPROVED`. |
 | 🔀 **Conditions** | Run a step only when an earlier response matches (`equals`, `contains`, `greater_than`…). |
 | ✋ **Manual steps** | Pause for a human: show instructions and links, ask for an OTP, carry on with it. |
+| 🌐 **Browser steps** | Record clicks and typing in Chromium, replay them between API calls, and see which action broke. |
 | 🧪 **Test cases** | One flow, many scenarios with different payloads, graded PASS / FAIL. Exits non-zero on failure. |
 | 📦 **Batch runs** | Tick several flows and run them together for a quick sanity check. |
 | 🔑 **Auth built in** | `auth:` takes bearer, basic, API key or digest, so you do not hand-build `Authorization`. |
@@ -192,6 +193,7 @@ api-chain-runner flow.yaml -o out/results.xlsx -f xlsx   # Excel output
 api-chain-runner flow.yaml -e production.env        # another .env file
 api-chain-runner flow.yaml --cases flow.cases.yaml --all-cases   # test cases (exit code 1 on failure)
 api-chain-runner --ui flow/ --port 8080             # web UI for a folder of flows
+api-chain-runner record https://example.com -o flow.yaml   # record a browser step
 api-chain-runner --version
 ```
 
@@ -592,6 +594,44 @@ A manual step can ask for values, such as an OTP, and later steps use them like 
 - Values are kept in memory for the run. They are not written to the results file, the UI run status or the logs.
 - `inputs` is only valid on manual steps. In the UI, the step drawer has an **Inputs** editor for manual steps (key, label, secret).
 
+### Browser Steps & Recording (Playwright)
+
+Playwright is installed with `api-chain-runner`. Chromium is downloaded the first time you run or record a browser step (or install it ahead with `python -m playwright install chromium`). Use `type: browser` to automate web UIs (internal dashboards, consent screens, forms) inside any API chain:
+
+```yaml
+- name: complete-consent
+  type: browser
+  url: "${aa-session-link.redirectionURL}"
+  headless: false
+  storage_state: ".auth/dashboard.json"
+  fallback_to_manual: true
+  actions:
+    - fill: { selector: "#mobile", value: "${ENV:TEST_MOBILE}" }
+    - click: "button[type='submit']"
+    - wait_for: { url_contains: "/redirect", timeout: 30 }
+  extract:
+    ref_id: { from: "text", selector: ".ref-id" }
+```
+
+- **Supported `actions`:** `goto`, `click`, `dblclick`, `fill`, `select`, `check`, `uncheck`, `press`, `wait_for` (`selector`, `url_contains`, or `ms`), `screenshot`, and the assertions below.
+- **Supported `extract` (`from`):** `text`, `value`, `attr` (plus `attr:` name), `url`, and `title`.
+- **Record clicks & fills automatically:** In the Web UI, click **Record Browser** on the Dashboard (or, inside a flow, **+** then **Record Browser** under Step type), or run `python -m api_chain_runner record <url> -o flow.yaml` from the CLI — close the recorder window when done to save the YAML `browser` step.
+
+**Manual fallback values:** if later steps use a value from `extract`, add `inputs` with the same key to the browser step. With `fallback_to_manual: true`, you are asked for it when the automation fails.
+
+**Assertions:** check the page with `expect_visible: <selector>`, `expect_checked: <selector>`, `expect_text: {selector, contains}` (or `equals`) and `expect_value: {selector, value}`. The recorder's Assert buttons save these. A failed assertion fails the step.
+
+**Editing and debugging in the web UI:** click a browser step to edit its settings and actions (add, remove, reorder). While it runs, a panel lists each action and marks the one that failed; the error names it by the same number.
+
+**Click position:** a click goes to the centre of the element. To click elsewhere, such as the backdrop around a pop-up window, give a position in pixels from the element's top-left corner: `click: {selector: .backdrop, position: {x: 10, y: 10}}`. The recorder usually doesn't capture this, so add it in the step drawer or the YAML.
+
+**What recording saves**
+
+- Values typed into password, OTP, PIN, CVV, token or API key fields are not saved. The step gets a `${ENV:<STEP_NAME>_SECRET}` placeholder; add that variable to your `.env`. Detection goes by the field's label or selector, so check the YAML before you commit it.
+- The storage state file holds login cookies. Keep it out of git (for example add `.auth/` to `.gitignore`).
+- Popups, new tabs, downloads, file uploads, iframes and keyboard or mouse actions outside an element can't be replayed yet. The recorder then saves nothing and says which interaction it was.
+- A step is appended to an existing flow without rewriting the rest of the file. A file without a `chain` list is left unchanged.
+
 ### Pause / Resume
 
 Press `p` to pause between steps, `r` or `Enter` to resume, `Ctrl+C` to abort.
@@ -708,7 +748,7 @@ When a step with `continue_on_error: false` (shown as `stop-on-fail`) fails, the
 
 #### Add a step anywhere
 
-Hover over a step card and an **Add Step** button appears below it. Clicking it opens the new-step drawer and inserts the step directly after that card. At the top of the drawer, **Step type** lets you choose an **API request** or a **Manual step**; the form switches accordingly and keeps the name you typed. A manual step needs an instruction. The first card also shows a button above it, to insert at the start.
+Hover over a step card and an **Add Step** button appears below it. Clicking it opens the new-step drawer and inserts the step directly after that card. At the top of the drawer, **Step type** lets you choose an **API request**, a **Manual step** or **Record Browser**. The first two switch the form and keep the name you typed; Record Browser opens the recorder and saves the recorded step at that position. A manual step needs an instruction. The first card also shows a button above it, to insert at the start.
 
 #### Run only selected steps
 
@@ -765,8 +805,8 @@ No extra setup needed — the UI is included in the package.
 | Field | Required | Type | Description |
 |-------|----------|------|-------------|
 | `name` | Yes | string | Unique step identifier |
-| `url` | No* | string | Request URL (supports `${step.key}` references) — *required unless `manual: true` |
-| `method` | No* | string | HTTP method (`GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`) — *required unless `manual: true` |
+| `url` | No* | string | Request URL (supports `${step.key}` references) — *required unless the step is `manual` or `type: browser` |
+| `method` | No* | string | HTTP method (`GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`) — *required unless the step is `manual` or `type: browser` |
 | `headers` | No | dict | Request headers |
 | `payload` | No | dict | JSON request body |
 | `files` | No | dict | File uploads (`field: path`) |
@@ -776,8 +816,15 @@ No extra setup needed — the UI is included in the package.
 | `print_keys` | No | list | Response keys to print to console |
 | `manual` | No | bool | Manual checkpoint step |
 | `instruction` | No* | string | Instructions for manual steps — *required if `manual: true` |
+| `type` | No | string | `browser` makes this a [browser step](#browser-steps--recording-playwright) |
+| `actions` | No | list | Browser steps: what to do on the page, in order |
+| `extract` | No | dict | Browser steps: values to read from the page, saved as `${step.key}` |
+| `headless` | No | bool | Browser steps: hide the window (default `true`; recorded steps set `false`) |
+| `storage_state` | No | string | Browser steps: file that saves and reuses the login session |
+| `fallback_to_manual` | No | bool | Browser steps: if the automation fails, continue as a manual step |
+| `timeout` | No | number | Seconds allowed per request, or per browser action (default `30`) |
 | `print_ref` | No | list | References to print from previous steps |
-| `inputs` | No | list | Manual steps only: values to ask for (e.g. an OTP), saved as `${step.key}` |
+| `inputs` | No | list | Manual steps, and browser steps with `fallback_to_manual`: values to ask for (e.g. an OTP), saved as `${step.key}` |
 | `condition` | No | object/list | Conditional execution (single or multiple) |
 | `continue_on_error` | No | bool | Stop chain on failure if `false` |
 | `retry` | No | object/bool | Retry configuration for transient failures |

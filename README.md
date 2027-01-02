@@ -43,6 +43,7 @@ Write each API call once in a YAML file. API Chain Runner runs them in order and
 | 🔁 **Retry and polling** | Timeouts and 5xx errors are retried. Poll a step until `status` is `APPROVED`. |
 | 🔀 **Conditions** | Run a step only when an earlier response matches (`equals`, `contains`, `greater_than`…). |
 | ✋ **Manual steps** | Pause for a human: show instructions and links, ask for an OTP, carry on with it. |
+| 🌐 **Browser steps** | Record clicks and typing in Chromium, replay them between API calls, and see which action broke. |
 | 🧪 **Test cases** | One flow, many scenarios with different payloads, graded PASS / FAIL. Exits non-zero on failure. |
 | 📦 **Batch runs** | Tick several flows and run them together for a quick sanity check. |
 | 🔐 **`.env` secrets** | `${ENV:NAME}` everywhere, auto-loaded `.env`, an editor with masked values. |
@@ -190,6 +191,7 @@ api-chain-runner flow.yaml -o out/results.xlsx -f xlsx   # Excel output
 api-chain-runner flow.yaml -e production.env        # another .env file
 api-chain-runner flow.yaml --cases flow.cases.yaml --all-cases   # test cases (exit code 1 on failure)
 api-chain-runner --ui flow/ --port 8080             # web UI for a folder of flows
+api-chain-runner record https://example.com -o flow.yaml   # record a browser step
 api-chain-runner --version
 ```
 
@@ -271,22 +273,28 @@ chain:
 | Field | Required | Type | Description |
 |-------|----------|------|-------------|
 | `name` | Yes | string | Unique step identifier, used for referencing responses |
-| `url` | No* | string | Request URL (supports `${step.key}` references) — *required unless `manual: true` |
-| `method` | No* | string | HTTP method (`GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`) — *required unless `manual: true` |
+| `url` | No* | string | Request URL (supports `${step.key}` references) — *required unless the step is `manual` or `type: browser` |
+| `method` | No* | string | HTTP method (`GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`) — *required unless the step is `manual` or `type: browser` |
 | `headers` | No | dict | Request headers as key-value pairs |
 | `payload` | No | dict | JSON request body |
 | `body_type` | No | string | How `payload` is sent: `json` (default), `form` (multipart) or `urlencoded` |
 | `auth` | No | object | `{type: bearer\|basic\|apikey\|digest, ...}`; adds the header or query parameter for you. See [Auth and body type](#auth-and-body-type) |
 | `files` | No | dict | File uploads as `field_name: file_path` pairs (multipart/form-data) |
 | `unique_fields` | No | dict | Auto-generate unique values — `dotted.path: type` where type is `email`, `pan`, `mobile`, or `udyam` |
-| `extract` | No | dict | Extract values from response (legacy, use `eval_keys` instead) |
+| `extract` | No | dict | Browser steps: values to read from the page, saved as `${step.key}`. API steps: legacy, use `eval_keys` instead |
 | `polling` | No | object | Retry until a response field matches an expected value |
 | `delay` | No | int | Seconds to wait before executing this step (default: `0`) |
 | `print_keys` | No | list | Response key paths to print to console after execution |
 | `manual` | No | bool | If `true`, this is a manual step — no HTTP call, just shows instructions |
 | `instruction` | No* | string | Text shown to the user during a manual step (*required if `manual: true`) |
+| `type` | No | string | `browser` makes this a [browser step](#browser-steps--recording-playwright) |
+| `actions` | No | list | Browser steps: what to do on the page, in order |
+| `headless` | No | bool | Browser steps: hide the window (default `true`; recorded steps set `false`) |
+| `storage_state` | No | string | Browser steps: file that saves and reuses the login session |
+| `fallback_to_manual` | No | bool | Browser steps: if the automation fails, continue as a manual step |
+| `timeout` | No | number | Seconds allowed per request, or per browser action (default `30`) |
 | `print_ref` | No | list | List of `step.key` references to print from previous steps (for manual steps) |
-| `inputs` | No | list | Manual steps only: values to ask for (e.g. an OTP), saved as `${step.key}`; each item is a key or `{key, label, secret, required, default}` |
+| `inputs` | No | list | Manual steps, and browser steps with `fallback_to_manual`: values to ask for (e.g. an OTP), saved as `${step.key}`; each item is a key or `{key, label, secret, required, default}` |
 | `condition` | No | object/list | Only execute this step if previous step(s) match condition(s) |
 | `continue_on_error` | No | bool | If `false`, chain stops on failure (default: `true`) |
 | `retry` | No | object/bool | Retry configuration for transient failures (default: 3 attempts on timeout/connection/5xx) |
@@ -730,6 +738,54 @@ A manual step can ask for values, such as an OTP, and later steps use them like 
 - Values are kept in memory for the run. They are not written to the results file, the UI run status or the logs.
 - `inputs` is only valid on manual steps. In the UI, the step drawer has an **Inputs** editor for manual steps (key, label, secret).
 
+### Browser Steps & Recording (Playwright)
+
+Playwright is installed with `api-chain-runner`. Chromium is downloaded the first time you run or record a browser step (or install it ahead with `python -m playwright install chromium`). Use `type: browser` to automate web UIs (internal dashboards, consent screens, forms) inside any API chain:
+
+```yaml
+- name: complete-consent
+  type: browser
+  url: "${aa-session-link.redirectionURL}"
+  headless: false                        # true for CI, false to watch
+  storage_state: ".auth/dashboard.json"  # optional: saves/reuses login cookies
+  timeout: 30
+  fallback_to_manual: true               # if automation fails or hits OTP/CAPTCHA, pause as a manual step
+  instruction: "Complete consent in the browser and mark done."
+  actions:
+    - fill: { selector: "#mobile", value: "${ENV:TEST_MOBILE}" }
+    - click: "button[type='submit']"
+    - wait_for: { url_contains: "/redirect", timeout: 30 }
+  extract:
+    ref_id: { from: "text", selector: ".ref-id" }
+```
+
+- **Supported `actions`:** `goto`, `click`, `dblclick`, `fill`, `select`, `check`, `uncheck`, `press`, `wait_for` (`selector`, `url_contains`, or `ms`), `screenshot`, and the assertions below.
+- **Supported `extract` (`from`):** `text`, `value`, `attr` (plus `attr:` name), `url`, and `title`. Extracted values are stored under `${<step_name>.<key>}` for downstream API steps.
+- **Record clicks & fills automatically:**
+  - **Web UI:** Click **Record Browser** on the Dashboard, or inside a flow click **+** and choose **Record Browser** under Step type. Enter the starting URL, perform your clicks/fills in the Chromium recorder window, and close the window to save the `type: browser` step directly into your flow.
+  - **CLI:**
+    ```bash
+    python -m api_chain_runner record "https://your-dashboard.example.com" \
+      --name dashboard_login \
+      --storage-state .auth/dashboard.json \
+      -o flow/others/my_browser_flow.yaml
+    ```
+
+**Manual fallback values:** if later steps use a value from `extract`, add `inputs` with the same key to the browser step. With `fallback_to_manual: true`, you are asked for it when the automation fails.
+
+**Assertions:** check the page with `expect_visible: <selector>`, `expect_checked: <selector>`, `expect_text: {selector, contains}` (or `equals`) and `expect_value: {selector, value}`. The recorder's Assert buttons save these. A failed assertion fails the step.
+
+**Editing and debugging in the web UI:** click a browser step to edit its settings and actions (add, remove, reorder). While it runs, a panel lists each action and marks the one that failed; the error names it by the same number.
+
+**Click position:** a click goes to the centre of the element. To click elsewhere, such as the backdrop around a pop-up window, give a position in pixels from the element's top-left corner: `click: {selector: .backdrop, position: {x: 10, y: 10}}`. The recorder usually doesn't capture this, so add it in the step drawer or the YAML.
+
+**What recording saves**
+
+- Values typed into password, OTP, PIN, CVV, token or API key fields are not saved. The step gets a `${ENV:<STEP_NAME>_SECRET}` placeholder; add that variable to your `.env`. Detection goes by the field's label or selector, so check the YAML before you commit it.
+- The storage state file holds login cookies. Keep it out of git (for example add `.auth/` to `.gitignore`).
+- Popups, new tabs, downloads, file uploads, iframes and keyboard or mouse actions outside an element can't be replayed yet. The recorder then saves nothing and says which interaction it was.
+- A step is appended to an existing flow without rewriting the rest of the file. A file without a `chain` list is left unchanged.
+
 ### Conditional Steps
 
 Only execute a step if a previous step's response matches a specific value. You can use a single condition or multiple conditions (all must pass):
@@ -927,7 +983,7 @@ This opens a local web server at `http://127.0.0.1:5656` with:
 - **Add Step on Hover** — hover any step card to insert a new step right after it (API request or manual step)
 - **Step List in the Sidebar** — every step of the open flow is listed with its method; click one to jump to it and open the request panel
 - **Request Panel** — a Postman-style window that sends just one step: edit the method, URL, params, headers and body (JSON, form-data with file uploads, or urlencoded), then see the response with highlighted JSON, status, time, size and headers
-- **Flow menu (…)** — on every flow card and in the top bar of the flow, Test cases, Documentation and editor pages: **Rename**, **Duplicate** (copies the flow, its docs and its test cases), **Export** (opens its own dropdown: Postman collection, OpenAPI 3 as JSON or YAML, a cURL script, the flow file, or **Save in Requests** as a collection), and **Delete flow** (asks first; removes the flow with its docs and test cases files)
+- **Flow menu (…)** — on every flow card and in the top bar of the flow, Test cases, Documentation and editor pages: **Rename**, **Duplicate** (copies the flow, its docs and its test cases), **Export** (opens its own dropdown: Postman collection, OpenAPI 3 as JSON or YAML, a cURL script, the flow file, or **Save in Requests** as a collection; manual and browser steps have no request, so they are left out of everything but the flow file), and **Delete flow** (asks first; removes the flow with its docs and test cases files)
 - **Requests Page** — a separate Postman-style space (sidebar → **Requests**) for testing single APIs that are not part of any flow, saved in collections on your computer
 - **Batch page** — sidebar → **Batch** (`/batch`) lists every flow with a checkbox: tick some (or **Select failed**), choose how many run at once (All, 1, 3 or 5) and press **Run selected**. Each row shows its progress and how many steps failed; manual steps open the same popup as a normal run, and the runs keep going if you open a flow and come back
 - **Stop a Run** — a **Stop** button ends the run at the current step (even mid-polling or on a manual step) and shows the report of everything that ran so far, ready to export
@@ -950,7 +1006,7 @@ When a step with `continue_on_error: false` (shown as `stop-on-fail`) fails, the
 
 #### Add a step anywhere
 
-Hover over a step card and an **Add Step** button appears below it. Clicking it opens the new-step drawer and inserts the step directly after that card. At the top of the drawer, **Step type** lets you choose an **API request** or a **Manual step**; the form switches accordingly and keeps the name you typed. A manual step needs an instruction. The first card also shows a button above it, to insert at the start.
+Hover over a step card and an **Add Step** button appears below it. Clicking it opens the new-step drawer and inserts the step directly after that card. At the top of the drawer, **Step type** lets you choose an **API request**, a **Manual step** or **Record Browser**. The first two switch the form and keep the name you typed; Record Browser opens the recorder and saves the recorded step at that position. A manual step needs an instruction. The first card also shows a button above it, to insert at the start.
 
 #### Run only selected steps
 
@@ -1027,6 +1083,7 @@ YAML Config → ChainRunner (orchestrator)
                   ├── ReferenceResolver  — resolves ${step.key} expressions
                   ├── UniqueDataGenerator — generates unique emails/PAN/mobile
                   ├── StepExecutor — makes HTTP requests, handles polling & delay
+                  ├── Browser executor — runs browser steps with Playwright
                   ├── ResponseStore — stores responses for cross-step sharing
                   └── ResultLogger — writes results to CSV/XLSX
 ```
@@ -1041,6 +1098,8 @@ YAML Config → ChainRunner (orchestrator)
 | `resolver.py` | `ReferenceResolver` — replaces `${step.key.path}` with stored response values |
 | `store.py` | `ResponseStore` — in-memory key-value store for cross-step data sharing |
 | `generator.py` | `UniqueDataGenerator` — creates unique email, PAN, mobile values; supports custom generators via `register_generator()` |
+| `browser.py` | Runs browser steps in Chromium, reporting each action's progress |
+| `recorder.py` | Turns a Playwright recording into a browser step (`record` command and **Record Browser**) |
 | `logger.py` | `ResultLogger` — logs all requests/responses to CSV or Excel with IST timestamps |
 | `models.py` | Data classes (`StepDefinition`, `StepResult`, `ChainResult`, etc.) and validation |
 | `cases.py` | Test cases: loads `*.cases.yaml`, applies per-case changes, plans parallel runs, grades expected status/body, and powers `--cases` |

@@ -27,6 +27,9 @@ def steps_to_requests(steps: list) -> tuple[list[dict], list[str]]:
         if not isinstance(step, dict):
             continue
         name = str(step.get("name") or "step")
+        if step.get("browser") is True or str(step.get("type") or "").strip().lower() == "browser":
+            warnings.append(f"{name}: a browser step has no request, so it was left out.")
+            continue
         if step.get("manual"):
             warnings.append(f"{name}: a manual step has no request, so it was left out.")
             continue
